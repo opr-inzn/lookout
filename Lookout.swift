@@ -97,26 +97,33 @@ struct Panel: View {
     @State private var confirm = false
     let violet = Color(red: 0.63, green: 0.62, blue: 1)
     var body: some View {
-        VStack(spacing: 15) {
-            HStack(spacing: 9) {
-                Image(systemName: "wifi").font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(.black).frame(width: 28,height: 28).background(violet,in: RoundedRectangle(cornerRadius: 8))
-                Text("Lookout").font(.system(size: 17,weight: .bold))
+        VStack(spacing: 13) {
+            HStack(spacing: 6) {
+                Image(nsImage: MenuIcon.normal).renderingMode(.template).resizable().frame(width: 25, height: 22.5)
+                    .foregroundStyle(violet)
+                Text("Lookout").font(.system(size: 17,weight: .semibold))
                 Spacer()
                 if let r = watch.current {
                     Text([r.name,r.device].filter { !$0.isEmpty }.joined(separator: " · ")).lineLimit(1).foregroundStyle(.secondary)
                 }
             }
-            Picker("",selection: $tab) {
-                Text("DNS").tag(0)
-                Text("Connection").tag(1)
-                Text("History").tag(2)
-            }.labelsHidden().pickerStyle(.segmented)
+            HStack(spacing: 2) {
+                ForEach(["DNS", "Connection", "History"].indices, id: \.self) { i in
+                    Button { tab = i } label: {
+                        Text(["DNS", "Connection", "History"][i])
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(tab == i ? Color.white : Color.secondary)
+                            .frame(maxWidth: .infinity).frame(height: 27)
+                            .background(.white.opacity(tab == i ? 0.11 : 0), in: RoundedRectangle(cornerRadius: 7))
+                            .contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityAddTraits(tab == i ? .isSelected : [])
+                }
+            }.padding(3).background(.black.opacity(0.20), in: RoundedRectangle(cornerRadius: 10))
             if let r = watch.current {
                 if tab == 0 {
                     let accent: Color = watch.audit?.anomaly == true ? .red : watch.warning || watch.audit?.incomplete == true ? .orange : .mint
                     HStack(alignment: .top,spacing: 11) {
-                        Image(systemName: watch.warning ? "exclamationmark.triangle" : "network").foregroundStyle(accent).font(.title2)
+                        Image(systemName: watch.warning || watch.audit?.incomplete == true ? "exclamationmark.circle" : watch.audit == nil ? "clock" : "checkmark.circle.fill").foregroundStyle(accent).font(.title2)
                         VStack(alignment: .leading, spacing: 5) {
                             Text(watch.audit?.title ?? "Checking DNS…").font(.headline)
                             Text(watch.audit?.anomaly == true ? "Unexpected DNS answers. A captive portal or filtering could also cause this. Check Connection." : (watch.warning && watch.history.count > 1 ? "Configuration changed · " : "") + r.title)
@@ -129,74 +136,51 @@ struct Panel: View {
                             }
                         }
                         Spacer(minLength: 0)
-                    }.padding(13).background(accent.opacity(0.08),in: RoundedRectangle(cornerRadius: 11))
+                    }.padding(12).background(accent.opacity(0.08),in: RoundedRectangle(cornerRadius: 11))
                         .overlay(RoundedRectangle(cornerRadius: 11).stroke(accent.opacity(0.32)))
-                    if let a = watch.audit {
-                        HStack(spacing: 12) {
-                            Image(systemName: "globe.europe.africa").font(.title2).foregroundStyle(violet).frame(width: 24)
-                            VStack(alignment: .leading,spacing: 4) {
-                                Text("Observed upstream").font(.callout).foregroundStyle(.secondary)
-                                if let ip = a.upstream {
-                                    Text(a.labels[ip] ?? "Location unavailable").font(.headline).fixedSize(horizontal:false,vertical:true)
-                                    Text(ip).font(.system(.callout, design:.monospaced)).textSelection(.enabled)
-                                } else { Text("Unavailable") }
-                            }
-                            Spacer()
+                    VStack(spacing: 0) {
+                        if let a = watch.audit {
+                            resolver("globe", "Observed upstream", a.upstream, a, violet)
+                            if !r.all.isEmpty { Divider().padding(.leading, 35) }
                         }
-                        Divider()
-                    }
-                    if !r.all.isEmpty {
                         ScrollView {
                             VStack(spacing: 0) {
-                                ForEach(r.all,id: \.self) { ip in
-                                    HStack(spacing: 12) {
-                                        Image(systemName: ip == r.router ? "wifi.router" : "server.rack")
-                                            .foregroundStyle(local(ip) ? violet : .orange).font(.title2).frame(width: 24)
-                                        VStack(alignment: .leading,spacing: 4) {
-                                            Text(ip).font(.system(size: 14,weight: .medium,design: .monospaced)).textSelection(.enabled).lineLimit(1).minimumScaleFactor(0.65)
-                                            if publicIP(ip) {
-                                                Text(watch.audit?.labels[ip] ?? (watch.busy ? "Looking up…" : "Location unavailable")).font(.callout).lineLimit(1).help(watch.audit?.labels[ip] ?? "")
-                                            }
-                                            Text([ip == r.router ? "Router" : local(ip) ? "Local" : "External",r.offered.contains(ip) ? "Wi-Fi DHCP" : "",r.system.contains(ip) ? "macOS" : ""].filter { !$0.isEmpty }.joined(separator: " · ")).foregroundStyle(.secondary).font(.callout)
-                                        }
-                                        Spacer(minLength: 0)
-                                        Button {
-                                            NSPasteboard.general.clearContents()
-                                            NSPasteboard.general.setString(ip,forType: .string)
-                                            copied = ip
-                                        } label: { Image(systemName: copied == ip ? "checkmark" : "doc.on.doc") }.help("Copy address")
-                                        if publicIP(ip), let url = URL(string: "https://stat.ripe.net/app/launchpad/" + ip) {
-                                            Link(destination: url) {
-                                                Image(systemName: "arrow.up.right.square")
-                                            }.help("Look up this IP at RIPEstat in your browser")
-                                        }
-                                    }.frame(height: 74)
-                                    if ip != r.all.last { Divider() }
+                                ForEach(r.all, id: \.self) { ip in
+                                    let sources = [ip == r.router ? "Router" : local(ip) ? "Local" : "External",
+                                                   r.offered.contains(ip) ? "Wi-Fi DHCP" : "",
+                                                   r.system.contains(ip) ? "macOS" : ""]
+                                    resolver(ip == r.router ? "wifi.router" : "server.rack",
+                                             sources.filter { !$0.isEmpty }.joined(separator: " · "),
+                                             ip, watch.audit, local(ip) ? violet : .orange)
+                                    if ip != r.all.last { Divider().padding(.leading, 35) }
                                 }
                             }
-                        }.frame(height: CGFloat(min(3,r.all.count))*75)
+                        }.frame(height: min(194, r.all.reduce(CGFloat.zero) { $0 + (publicIP($1) ? 78 : 60) }))
                     }
-                    Text("Akamai samples one DNS path. IPwho.is estimates location from public IPs. Passing checks can’t rule out compromise.").font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity,alignment: .leading).fixedSize(horizontal: false,vertical: true)
+                    Text("Akamai samples one DNS path. IPwho.is estimates location. Passing checks can’t rule out compromise.").font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity,alignment: .leading).fixedSize(horizontal: false,vertical: true)
                 } else if tab == 1 {
-                    VStack(spacing: 12) {
-                        if let a = watch.audit {
-                            row("DNS checks",a.date.formatted(date:.omitted,time:.standard))
-                            row("Random .invalid",a.invalid)
-                            row("ipv4only.arpa",a.fixed)
+                    ScrollView {
+                        VStack(spacing: 12) {
+                            if let a = watch.audit {
+                                row("DNS checks",a.date.formatted(date:.omitted,time:.standard))
+                                row("Random .invalid",a.invalid)
+                                row("ipv4only.arpa",a.fixed)
+                                Divider()
+                            }
+                            row("Wi-Fi IPv4",watch.ip)
+                            row("Signal",watch.signal < 0 ? "\(watch.signal) dBm" : "")
+                            row("DHCP router",r.router)
                             Divider()
-                        }
-                        row("Wi-Fi IPv4",watch.ip)
-                        row("Signal",watch.signal < 0 ? "\(watch.signal) dBm" : "")
-                        row("DHCP router",r.router)
-                        Divider()
-                        row("Wi-Fi DHCP DNS",r.offered.joined(separator: "\n"))
-                        row("macOS DNS",r.system.joined(separator: "\n"))
-                    }.padding(4).frame(maxHeight: 320)
+                            row("Wi-Fi DHCP DNS",r.offered.joined(separator: "\n"))
+                            row("macOS DNS",r.system.joined(separator: "\n"))
+                        }.padding(4)
+                    }.frame(height: min(300, 240 + 17 * CGFloat(max(0, r.system.count - 1) + max(0, r.offered.count - 1))))
                 } else {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 10) {
                             ForEach(watch.history,id: \.time) { e in
                                 HStack {
+                                    Circle().fill(e.audit?.anomaly == true ? Color.red : violet).frame(width: 7, height: 7)
                                     Text(e.reading.name).bold()
                                     Spacer()
                                     Text(e.time.formatted(date: .abbreviated,time: .standard)).foregroundStyle(.secondary)
@@ -211,9 +195,9 @@ struct Panel: View {
                                 Divider()
                             }
                         }
-                    }.frame(height: 260)
+                    }.frame(height: watch.history.count == 1 ? 190 : 264)
                     HStack {
-                        Text("Last 50 configurations · On this Mac").foregroundStyle(.secondary)
+                        Text("Up to 50 configurations on this Mac").foregroundStyle(.secondary)
                         Spacer()
                         Button("Clear…") { confirm = true }.disabled(watch.history.count < 2)
                             .alert("Clear previous configurations?",isPresented: $confirm) {
@@ -225,11 +209,11 @@ struct Panel: View {
             } else { ProgressView().controlSize(.small) }
             Divider()
             HStack {
-                Button { watch.refresh(force:true); copied = "" } label: { Label("Refresh",systemImage: "arrow.clockwise") }.disabled(watch.busy)
-                if let date = watch.checked { Text(date,style: .time).foregroundStyle(.secondary).monospacedDigit() }
+                Button { watch.refresh(force:true); copied = "" } label: { Image(systemName: "arrow.clockwise") }.disabled(watch.busy).help("Refresh DNS checks").accessibilityLabel("Refresh DNS checks")
+                if watch.busy { Text("Checking…").foregroundStyle(.secondary) } else if let date = watch.audit?.date { Text(date,style: .time).foregroundStyle(.secondary).monospacedDigit() }
                 Spacer()
                 Toggle("Open at Login", isOn: Binding(get: { watch.login == .enabled }, set: watch.setLogin))
-                    .toggleStyle(.checkbox)
+                    .toggleStyle(.switch).tint(violet)
                 Button("Quit") { NSApp.terminate(nil) }.keyboardShortcut("q")
             }.controlSize(.small)
             if watch.login == .requiresApproval {
@@ -237,8 +221,41 @@ struct Panel: View {
             } else if let message = watch.loginError {
                 Text(message).font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
-        }.padding(16).frame(width: 386).background(Color(red: 0.12,green: 0.12,blue: 0.135)).preferredColorScheme(.dark)
+        }.padding(16).frame(width: 394).background(Color(red: 0.12,green: 0.12,blue: 0.135)).preferredColorScheme(.dark)
         .onAppear { watch.login = SMAppService.mainApp.status; watch.refresh(); copied = "" }
+    }
+    func resolver(_ symbol: String, _ source: String, _ address: String?, _ audit: Audit?, _ tint: Color) -> some View {
+        HStack(spacing: 11) {
+            Image(systemName: symbol).font(.system(size: 18)).foregroundStyle(tint).frame(width: 24)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(source).font(.callout).foregroundStyle(.secondary)
+                Text(address ?? "Unavailable").font(.system(size: 14, weight: .medium, design: .monospaced))
+                    .textSelection(.enabled).lineLimit(1).minimumScaleFactor(0.65)
+                if let ip = address, publicIP(ip) {
+                    let label = audit?.labels[ip] ?? (watch.busy ? "Looking up…" : "Location unavailable")
+                    Text(label).font(.callout).lineLimit(1).help(label)
+                }
+            }
+            Spacer(minLength: 0)
+            if let ip = address {
+                if publicIP(ip), let url = URL(string: "https://stat.ripe.net/app/launchpad/" + ip) {
+                    Link(destination: url) { Image(systemName: "arrow.up.right").foregroundStyle(violet).frame(width: 22, height: 26) }
+                        .help("Look up this IP at RIPEstat").accessibilityLabel("Look up address")
+                }
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(ip, forType: .string)
+                    copied = ip
+                } label: {
+                    Image(systemName: copied == ip ? "checkmark" : "doc.on.doc").frame(width: 24, height: 26)
+                }.buttonStyle(.plain).help("Copy address").accessibilityLabel("Copy address")
+                .task(id: copied) {
+                    guard copied == ip else { return }
+                    try? await Task.sleep(for: .seconds(1.5))
+                    if !Task.isCancelled { copied = "" }
+                }
+            }
+        }.frame(height: address.map(publicIP) == true ? 77 : 59).tint(violet)
     }
     func row(_ label: String,_ value: String) -> some View {
         HStack(alignment: .top) {
