@@ -94,6 +94,7 @@ struct Panel: View {
     @ObservedObject var watch: Watch
     @State private var tab = 0
     @State private var copied = ""
+    @State private var historyHeight: CGFloat = 264
     @State private var confirm = false
     let violet = Color(red: 0.63, green: 0.62, blue: 1)
     var body: some View {
@@ -177,25 +178,13 @@ struct Panel: View {
                     }.frame(height: min(300, 240 + 17 * CGFloat(max(0, r.system.count - 1) + max(0, r.offered.count - 1))))
                 } else {
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 10) {
-                            ForEach(watch.history,id: \.time) { e in
-                                HStack {
-                                    Circle().fill(e.audit?.anomaly == true ? Color.red : violet).frame(width: 7, height: 7)
-                                    Text(e.reading.name).bold()
-                                    Spacer()
-                                    Text(e.time.formatted(date: .abbreviated,time: .standard)).foregroundStyle(.secondary)
-                                }
-                                if let a = e.audit {
-                                    row("Checks",a.title)
-                                    if let ip = a.upstream { row("Upstream",ip + "\n" + (a.labels[ip] ?? "Unknown")) }
-                                }
-                                row("Router",e.reading.router)
-                                row("Wi-Fi DHCP",e.reading.offered.joined(separator: ", "))
-                                row("macOS",e.reading.system.joined(separator: ", "))
-                                Divider()
+                        historyRows
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                                historyHeight = min(264, ceil(height))
                             }
-                        }
-                    }.frame(height: watch.history.count == 1 ? 190 : 264)
+                    }
+                    .frame(height: historyHeight)
+                    .scrollBounceBehavior(.basedOnSize)
                     HStack {
                         Text("Up to 50 configurations on this Mac").foregroundStyle(.secondary)
                         Spacer()
@@ -224,6 +213,27 @@ struct Panel: View {
         }.padding(16).frame(width: 394).background(Color(red: 0.12,green: 0.12,blue: 0.135)).preferredColorScheme(.dark)
         .onAppear { watch.login = SMAppService.mainApp.status; watch.refresh(); copied = "" }
     }
+    private var historyRows: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(watch.history,id: \.time) { e in
+                HStack {
+                    Circle().fill(e.audit?.anomaly == true ? Color.red : violet).frame(width: 7, height: 7)
+                    Text(e.reading.name).bold()
+                    Spacer()
+                    Text(e.time.formatted(date: .abbreviated,time: .standard)).foregroundStyle(.secondary)
+                }
+                if let a = e.audit {
+                    row("Checks",a.title)
+                    if let ip = a.upstream { row("Upstream",ip + "\n" + (a.labels[ip] ?? "Unknown")) }
+                }
+                row("Router",e.reading.router)
+                row("Wi-Fi DHCP",e.reading.offered.joined(separator: ", "))
+                row("macOS",e.reading.system.joined(separator: ", "))
+                Divider()
+            }
+        }
+    }
+
     func resolver(_ symbol: String, _ source: String, _ address: String?, _ audit: Audit?, _ tint: Color) -> some View {
         HStack(spacing: 11) {
             Image(systemName: symbol).font(.system(size: 18)).foregroundStyle(tint).frame(width: 24)
