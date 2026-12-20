@@ -6,6 +6,7 @@ struct Event: Codable {
     let time: Date
     let reading: Reading
     var audit: Audit?
+    var changes: [String]?
 }
 
 @MainActor final class Watch: ObservableObject {
@@ -17,11 +18,46 @@ struct Event: Codable {
     @Published var signal = 0
     private let monitor = NWPathMonitor()
     private var timer: Timer?
+    private var pathChanged = false
     var current: Reading? { checked == nil ? nil : history.first?.reading }
     var audit: Audit? { history.first?.audit }
-    var warning: Bool {
+    @Published var reference = (try? JSONDecoder().decode(Event.self, from: UserDefaults.standard.data(forKey: "reference") ?? Data()))
+    var differences: [String] {
+        guard let reference, let prior = reference.audit, let audit else { return [] }
+        var changes = audit.changes(from: prior)
+        if current != reference.reading { changes.insert("Wi-Fi or DNS settings", at: 0) }
+        return changes
+    }
+    var needsReview: Bool {
         guard let r = current else { return false }
-        return audit?.anomaly == true || reviewed != history.first?.time && (history.count > 1 || r.external || r.system.isEmpty || Set(r.system) != Set(r.offered))
+        return reviewed != history.first?.time &&
+            (history.count > 1 || r.external || r.system.isEmpty || Set(r.system) != Set(r.offered)
+             || audit?.checks?.machine.proxyEnabled == true || !differences.isEmpty)
+    }
+    var warning: Bool {
+        needsReview || audit?.anomaly == true || audit?.checks?.differs == true || audit?.incomplete == true
+    }
+    var headline: String {
+        guard let audit else { return "Checking connection…" }
+        if audit.explanation != nil { return audit.title }
+        if needsReview { return "Configuration to review" }
+        if !differences.isEmpty { return "Different from reference" }
+        return audit.title
+    }
+    var message: String {
+        if let reason = audit?.explanation { return reason }
+        if !differences.isEmpty { return "Since reference · " + differences.joined(separator: ", ") }
+        if needsReview, let changes = history.first?.changes, !changes.isEmpty {
+            return "Changed · " + changes.joined(separator: ", ")
+        }
+        return current?.title ?? ""
+    }
+    func setReference(_ event: Event?) {
+        reference = event
+        if let event {
+            UserDefaults.standard.set(try? JSONEncoder().encode(event), forKey: "reference")
+            if event.time == history.first?.time { acknowledge() }
+        } else { UserDefaults.standard.removeObject(forKey: "reference") }
     }
     @Published var login = SMAppService.mainApp.status
     @Published var loginError: String?
@@ -37,12 +73,14 @@ struct Event: Codable {
         if CommandLine.arguments.contains("--enable-login"), login == .notRegistered {
             setLogin(true)
         }
-        monitor.pathUpdateHandler = { [weak self] _ in Task { @MainActor in self?.refresh() } }
+        monitor.pathUpdateHandler = { [weak self] _ in Task { @MainActor in
+            guard let self else { return }
+            if self.busy { self.pathChanged = true } else { self.refresh(force: true) }
+        } }
         monitor.start(queue: DispatchQueue(label: "path"))
         timer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
         }
-        refresh()
     }
     func refresh(force: Bool = false) {
         guard !busy else { return }
@@ -51,24 +89,35 @@ struct Event: Codable {
             let (reading, address, strength) = await Task.detached { Reading.scan() }.value
             let changed = history.first?.reading != reading
             let probe = changed || force || checked == nil || (audit?.date.timeIntervalSinceNow ?? -999) < -300
-            if changed {
-                history = [Event(time: Date(), reading: reading)] + history.prefix(49)
-                save()
-            }
-            ip = address
-            signal = strength
-            checked = Date()
             if probe {
                 let report = await Audit.run(reading)
-                if let old = audit, old.anomaly != report.anomaly ||
-                    (old.upstream.flatMap { old.labels[$0] } != report.upstream.flatMap { report.labels[$0] } &&
-                     old.upstream != nil && report.upstream != nil && !old.labels.isEmpty && !report.labels.isEmpty) {
-                    history = [Event(time: Date(),reading: reading)] + history.prefix(49)
+                let finalReading = await Task.detached { Reading.scan().0 }.value
+                if finalReading != reading { pathChanged = true }
+                // A network switch can split one set of probes across two paths.
+                if !pathChanged {
+                    var changes = audit.map { report.changes(from: $0) } ?? []
+                    if changed && !history.isEmpty { changes.insert("Wi-Fi or DNS settings", at: 0) }
+                    if changed || !changes.isEmpty {
+                        let event = Event(time: Date(), reading: reading, audit: report,
+                                          changes: changes.isEmpty ? nil : changes)
+                        history = [event] + history.prefix(49)
+                    } else {
+                        history[0].audit = report
+                    }
+                    save()
                 }
-                history[0].audit = report
-                save()
+            }
+            if !pathChanged {
+                ip = address
+                signal = strength
+                checked = Date()
             }
             busy = false
+            if pathChanged {
+                checked = nil
+                pathChanged = false
+                refresh(force: true)
+            }
         }
     }
     func save() { UserDefaults.standard.set(try? JSONEncoder().encode(history), forKey: "events") }
@@ -96,6 +145,8 @@ struct Panel: View {
     @State private var copied = ""
     @State private var historyHeight: CGFloat = 264
     @State private var confirm = false
+    @State private var pendingReference: Event?
+    private let tabs = ["DNS", "Checks", "Connection", "History"]
     let violet = Color(red: 0.63, green: 0.62, blue: 1)
     var body: some View {
         VStack(spacing: 13) {
@@ -109,9 +160,9 @@ struct Panel: View {
                 }
             }
             HStack(spacing: 2) {
-                ForEach(["DNS", "Connection", "History"].indices, id: \.self) { i in
+                ForEach(tabs.indices, id: \.self) { i in
                     Button { tab = i } label: {
-                        Text(["DNS", "Connection", "History"][i])
+                        Text(tabs[i])
                             .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(tab == i ? Color.white : Color.secondary)
                             .frame(maxWidth: .infinity).frame(height: 27)
@@ -122,17 +173,17 @@ struct Panel: View {
             }.padding(3).background(.black.opacity(0.20), in: RoundedRectangle(cornerRadius: 10))
             if let r = watch.current {
                 if tab == 0 {
-                    let accent: Color = watch.audit?.anomaly == true ? .red : watch.warning || watch.audit?.incomplete == true ? .orange : .mint
+                    let accent: Color = watch.audit?.anomaly == true ? .red : watch.warning || !watch.differences.isEmpty ? .orange : watch.audit == nil ? .secondary : .mint
                     HStack(alignment: .top,spacing: 11) {
                         Image(systemName: watch.warning || watch.audit?.incomplete == true ? "exclamationmark.circle" : watch.audit == nil ? "clock" : "checkmark.circle.fill").foregroundStyle(accent).font(.title2)
                         VStack(alignment: .leading, spacing: 5) {
-                            Text(watch.audit?.title ?? "Checking DNS…").font(.headline)
-                            Text(watch.audit?.anomaly == true ? "Unexpected DNS answers. A captive portal or filtering could also cause this. Check Connection." : (watch.warning && watch.history.count > 1 ? "Configuration changed · " : "") + r.title)
+                            Text(watch.headline).font(.headline)
+                            Text(watch.message)
                                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false,vertical: true)
-                            if watch.warning && watch.audit?.anomaly != true {
+                            if watch.needsReview && watch.audit?.anomaly == false && watch.audit?.checks?.differs != true {
                                 HStack {
                                     Button("Mark reviewed") { watch.acknowledge() }
-                                    if watch.history.count > 1 { Button("Compare") { tab = 2 } }
+                                    if watch.history.count > 1 { Button("Compare") { tab = 3 } }
                                 }.controlSize(.small).padding(.top,3)
                             }
                         }
@@ -160,6 +211,8 @@ struct Panel: View {
                     }
                     Text("Akamai samples one DNS path. IPwho.is estimates location. Passing checks can’t rule out compromise.").font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity,alignment: .leading).fixedSize(horizontal: false,vertical: true)
                 } else if tab == 1 {
+                    checksPanel
+                } else if tab == 2 {
                     ScrollView {
                         VStack(spacing: 12) {
                             if let a = watch.audit {
@@ -188,14 +241,19 @@ struct Panel: View {
                     HStack {
                         Text("Up to 50 configurations on this Mac").foregroundStyle(.secondary)
                         Spacer()
-                        Button("Clear…") { confirm = true }.disabled(watch.history.count < 2)
+                        Button("Clear…") { confirm = true }.disabled(watch.history.count < 2 || watch.busy)
                             .alert("Clear previous configurations?",isPresented: $confirm) {
                                 Button("Clear",role: .destructive) { watch.history = Array(watch.history.prefix(1)); watch.save() }
                                 Button("Cancel",role: .cancel) {}
                             }
                     }.font(.callout)
                 }
-            } else { ProgressView().controlSize(.small) }
+            } else {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text("Checking connection…").foregroundStyle(.secondary)
+                }.frame(height: 90)
+            }
             Divider()
             HStack {
                 Button { watch.refresh(force:true); copied = "" } label: { Image(systemName: "arrow.clockwise") }.disabled(watch.busy).help("Refresh DNS checks").accessibilityLabel("Refresh DNS checks")
@@ -224,6 +282,7 @@ struct Panel: View {
                 }
                 if let a = e.audit {
                     row("Checks",a.title)
+                    if let changes = e.changes { row("Changed", changes.joined(separator: ", ")) }
                     if let ip = a.upstream { row("Upstream",ip + "\n" + (a.labels[ip] ?? "Unknown")) }
                 }
                 row("Router",e.reading.router)
@@ -272,6 +331,94 @@ struct Panel: View {
             Text(label).foregroundStyle(.secondary)
             Spacer()
             Text(value.isEmpty ? "Unavailable" : value).monospacedDigit().multilineTextAlignment(.trailing).textSelection(.enabled)
+        }
+    }
+}
+
+extension Panel {
+    private func section(_ text: String) -> some View {
+        Text(text).font(.headline).foregroundStyle(violet)
+    }
+
+    @ViewBuilder private var checksPanel: some View {
+        if let report = watch.audit, let checks = report.checks {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 11) {
+                    section("DNS comparison")
+                    ForEach(checks.dns, id: \.host) { item in
+                        DisclosureGroup {
+                            VStack(spacing: 6) {
+                                row("macOS", item.system.joined(separator: ", "))
+                                row("Google", item.google.joined(separator: ", "))
+                                row("Cloudflare", item.cloudflare.joined(separator: ", "))
+                            }.font(.callout).padding(.top, 6)
+                        } label: {
+                            HStack {
+                                Text(item.host)
+                                Spacer()
+                                Text(item.result.rawValue)
+                                    .foregroundStyle(item.result == .unexpected || item.result == .different ? Color.orange : .secondary)
+                            }
+                        }
+                    }
+                    Text("Google and Cloudflare use encrypted DNS. Regional routing can change Apple’s addresses.")
+                        .font(.callout).foregroundStyle(.secondary)
+                    Divider()
+                    section("HTTPS certificates")
+                    ForEach(checks.tls, id: \.host) { cert in
+                        DisclosureGroup {
+                            row("Trust anchor", cert.name ?? "")
+                            Text(cert.anchor ?? "Unavailable").font(.system(.caption,design:.monospaced))
+                                .textSelection(.enabled).foregroundStyle(.secondary)
+                        } label: {
+                            row(cert.host, cert.accepted.map { $0 ? "Accepted" : "Rejected" } ?? "")
+                        }
+                    }
+                    Divider()
+                    section("Reference")
+                    if let saved = watch.reference, let baseline = saved.audit?.checks {
+                        Text(saved.reading.name + " · " + (saved.audit?.date ?? saved.time).formatted())
+                        Text(watch.differences.isEmpty ? "No differences observed" : watch.differences.joined(separator: ", "))
+                            .foregroundStyle(watch.differences.isEmpty ? Color.secondary : .orange)
+                        let changed = checks.machine.changes(from: baseline.machine)
+                        if let prior = baseline.machine.connection, let now = checks.machine.connection,
+                           prior != now, !changed.isEmpty {
+                            Text("Mac settings and the gateway both differ from the reference.").foregroundStyle(.orange)
+                        }
+                    } else {
+                        Text("Save a comparison point on a network you trust. Lookout keeps it on this Mac until you replace or remove it.")
+                            .foregroundStyle(.secondary)
+                    }
+                    HStack {
+                        Button(watch.reference == nil ? "Save reference…" : "Replace reference…") { pendingReference = watch.history.first }
+                            .disabled(watch.busy || report.anomaly || report.incomplete || checks.differs)
+                            .alert("Use the current settings as a reference?", isPresented: Binding(get: { pendingReference != nil }, set: { if !$0 { pendingReference = nil } }), presenting: pendingReference) { snapshot in
+                                Button("Save") { watch.setReference(snapshot) }
+                                Button("Cancel", role: .cancel) {}
+                            } message: { _ in Text("Only save a connection you trust. Future checks compare DNS, the gateway, certificate anchors and Mac settings with this snapshot.") }
+                        if watch.reference != nil { Button("Remove") { watch.setReference(nil) } }
+                    }.controlSize(.small)
+                    Divider()
+                    section("Mac settings")
+                    let previous = watch.reference ?? watch.history.dropFirst().first
+                    let state = checks.machine
+                    row("Gateway ID",state.connection.map { String($0.prefix(10)) } ?? "")
+                    forSettings(state, previous?.audit?.checks?.machine)
+                    Text("Only fingerprints are stored for trust settings, proxies, profiles and enrollment. A gateway ID can change or be imitated.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }.padding(.horizontal, 3).padding(.vertical, 4)
+            }.frame(height: 340)
+        } else {
+            Text("Waiting for checks…").foregroundStyle(.secondary)
+        }
+    }
+
+    private func forSettings(_ state: MachineState, _ previous: MachineState?) -> some View {
+        ForEach(MachineState.categories, id: \.self) { key in
+            let current = state.fingerprints[key]
+            let prior = previous?.fingerprints[key]
+            let status = current == nil ? "Unavailable" : prior == nil ? "Recorded" : current == prior ? "Unchanged" : "Changed"
+            row(key, (key == "Proxies" && state.proxyEnabled ? "Enabled · " : "") + status)
         }
     }
 }

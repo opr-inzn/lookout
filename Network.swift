@@ -3,11 +3,14 @@ import CoreWLAN
 
 func command(_ name: String, _ args: String...) -> String {
     let p = Process(), pipe = Pipe()
-    p.executableURL = URL(fileURLWithPath: name == "dig" ? "/usr/bin/dig" : "/usr/sbin/" + name)
+    p.executableURL = URL(fileURLWithPath: ["dig","profiles","dscacheutil"].contains(name) ? "/usr/bin/" + name : "/usr/sbin/" + name)
     p.arguments = args
     p.standardOutput = pipe
     p.standardError = FileHandle.nullDevice
     do { try p.run() } catch { return "" }
+    let timeout = DispatchWorkItem { if p.isRunning { p.terminate() } }
+    DispatchQueue.global().asyncAfter(deadline: .now() + 10, execute: timeout)
+    defer { timeout.cancel() }
     let data = pipe.fileHandleForReading.readDataToEndOfFile()
     p.waitUntilExit()
     return p.terminationStatus == 0 ? String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) : ""
