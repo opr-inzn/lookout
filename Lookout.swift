@@ -270,11 +270,25 @@ struct Panel: View {
     @State private var tab = 0
     @State private var copied = ""
     private let panelSpacing: CGFloat = 13
-    private var underlap: CGFloat { SectionPicker.height + panelSpacing }
-    @State private var historyHeight: CGFloat = 390
+    private let titleHeight: CGFloat = 23
+    private let topInset: CGFloat = 16
+    private let pinnedInset: CGFloat = 8
+    private var tabOrigin: CGFloat { topInset + titleHeight + panelSpacing }
+    @State private var scrollOffset: CGFloat = 0
+    @State private var pageHeights: [Int: CGFloat] = [:]
     @State private var firstEntryHeight: CGFloat = 0
+
     private var viewport: CGFloat {
-        min(historyHeight, underlap + max(342, min(470, firstEntryHeight + 10)))
+        let header = tabOrigin + SectionPicker.height + panelSpacing
+        let limit: CGFloat
+        switch tab {
+        case 1: limit = 340 + panelSpacing
+        case 2: limit = 300 + panelSpacing
+        case 3: limit = max(342, min(470, firstEntryHeight + 10))
+        default: limit = 420
+        }
+        let maximum = header + limit
+        return min(maximum, pageHeights[tab] ?? maximum)
     }
     @State private var confirm = false
     @State private var pendingReference: Event?
@@ -282,109 +296,37 @@ struct Panel: View {
     let violet = Color(red: 0.63, green: 0.62, blue: 1)
     var body: some View {
         VStack(spacing: panelSpacing) {
-            HStack(spacing: 6) {
-                Image(nsImage: MenuIcon.normal).renderingMode(.template).resizable().frame(width: 25, height: 22.5)
-                    .foregroundStyle(violet)
-                Text("Lookout").font(.system(size: 17,weight: .semibold))
-                Spacer()
-                if let r = watch.current {
-                    Text([r.name,r.device].filter { !$0.isEmpty }.joined(separator: " · ")).lineLimit(1).foregroundStyle(.secondary)
-                }
-            }
-            SectionPicker(selection: $tab, titles: tabs).zIndex(1)
-            if let r = watch.current {
-                if tab == 0 {
-                    let accent: Color = watch.audit?.anomaly == true ? .red : watch.warning || !watch.differences.isEmpty ? .orange : watch.audit == nil ? .secondary : .mint
-                    HStack(alignment: .top,spacing: 11) {
-                        Image(systemName: watch.showsWarningIcon ? "exclamationmark.circle" : watch.audit == nil ? "clock" : "checkmark.circle.fill").foregroundStyle(accent).font(.title2)
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(watch.headline).font(.headline)
-                            Text(watch.message)
-                                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false,vertical: true)
-                            if watch.audit?.explanation != nil {
-                                HStack {
-                                    Button(watch.busy ? "Checking…" : "Retry") { watch.refresh(force: true) }
-                                        .disabled(watch.busy)
-                                    Button("View checks") { tab = 1 }
-                                }.controlSize(.small).padding(.top, 3)
-                            } else if watch.canAcknowledge {
-                                HStack {
-                                    Button("Mark reviewed") { watch.acknowledge() }
-                                    if watch.history.count > 1 { Button("View history") { tab = 3 } }
-                                }.controlSize(.small).padding(.top,3)
-                            }
-                        }
-                        Spacer(minLength: 0)
-                    }.padding(12).background(accent.opacity(0.08),in: RoundedRectangle(cornerRadius: 11))
-                        .overlay(RoundedRectangle(cornerRadius: 11).stroke(accent.opacity(0.32)))
-                    VStack(spacing: 0) {
-                        if let a = watch.audit {
-                            resolver("globe", "Observed upstream", a.upstream, a, violet)
-                            if !r.all.isEmpty { Divider().padding(.leading, 35) }
-                        }
-                        ScrollView {
-                            VStack(spacing: 0) {
-                                ForEach(r.all, id: \.self) { ip in
-                                    let sources = [ip == r.router ? "Router" : local(ip) ? "Local" : "External",
-                                                   r.offered.contains(ip) ? "DHCP" : "",
-                                                   r.system.contains(ip) ? "macOS" : ""]
-                                    resolver(ip == r.router ? "wifi.router" : "server.rack",
-                                             sources.filter { !$0.isEmpty }.joined(separator: " · "),
-                                             ip, watch.audit, local(ip) ? violet : .orange)
-                                    if ip != r.all.last { Divider().padding(.leading, 35) }
-                                }
-                            }
-                        }
-                        .gutterScroll()
-                        .frame(height: min(194, r.all.reduce(CGFloat.zero) { $0 + (publicIP($1) ? 78 : 60) }))
+            VStack(spacing: 0) {
+                ScrollView {
+                    VStack(spacing: panelSpacing) {
+                        titleRow.frame(height: titleHeight)
+                        Color.clear.frame(height: SectionPicker.height)
+                        page
                     }
-                    Text("Akamai samples one DNS path. IPwho.is estimates location. Passing checks can’t rule out compromise.").font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity,alignment: .leading).fixedSize(horizontal: false,vertical: true)
-                } else if tab == 1 {
-                    checksPanel
-                } else if tab == 2 {
-                    ScrollView {
-                        VStack(spacing: 12) {
-                            if let a = watch.audit {
-                                row("DNS checks",a.date.formatted(date:.omitted,time:.standard))
-                                row("Random .invalid",a.invalid)
-                                row("ipv4only.arpa",a.fixed)
-                                Divider()
-                            }
-                            row(watch.signal < 0 || r.name == "Wi-Fi" ? "Wi-Fi IPv4" : "Interface IPv4",watch.ip)
-                            row("Signal",watch.signal < 0 ? "\(watch.signal) dBm" : "")
-                            row("DHCP router",r.router)
-                            Divider()
-                            row("DHCP DNS",r.offered.joined(separator: "\n"))
-                            row("macOS DNS",r.system.joined(separator: "\n"))
-                        }.padding(4)
-                    }
-                    .gutterScroll()
-                    .beneathTabs(underlap, height: min(300, 240 + 17 * CGFloat(max(0, r.system.count - 1) + max(0, r.offered.count - 1))))
-                } else {
-                    VStack(spacing: 0) {
-                        ScrollView {
-                            historyRows
-                                .padding(.top, underlap)
-                                .padding(.bottom, 11)
-                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                                    historyHeight = ceil(height)
-                                }
-                        }
-                        .gutterScroll()
-                        .frame(height: viewport)
-                        .scrollBounceBehavior(.basedOnSize)
-                        .contentMargins(.top, underlap, for: .scrollIndicators)
-                        .padding(.top, -underlap)
-                        Divider()
+                    .padding(.top, topInset - pinnedInset)
+                    .padding(.bottom, tab == 3 ? 11 : panelSpacing)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { [tab] height in
+                        pageHeights[tab] = ceil(height) + pinnedInset
                     }
                 }
-            } else {
-                HStack {
-                    ProgressView().controlSize(.small)
-                    Text("Checking connection…").foregroundStyle(.secondary)
-                }.frame(height: 90)
+                .gutterScroll()
+                .frame(height: viewport - pinnedInset)
+                .padding(.top, pinnedInset)
+                .scrollBounceBehavior(.basedOnSize)
+                .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                    min(tabOrigin - pinnedInset, max(0, geometry.contentOffset.y))
+                } action: { _, offset in
+                    scrollOffset = offset
+                }
+                .id(tab)
+                .overlay(alignment: .top) {
+                    // One picker stays mounted across tab changes. Only the title scrolls away.
+                    SectionPicker(selection: $tab, titles: tabs)
+                        .offset(y: tabOrigin - scrollOffset)
+                }
+                .onChange(of: tab) { scrollOffset = 0 }
+                Divider()
             }
-            if tab != 3 || watch.current == nil { Divider() }
             HStack {
                 Button {
                     guard !watch.busy else { return }
@@ -418,8 +360,92 @@ struct Panel: View {
             } else if let message = watch.loginError {
                 Text(message).font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
-        }.padding(16).frame(width: 394).background(Color(red: 0.12,green: 0.12,blue: 0.135)).preferredColorScheme(.dark)
+        }.padding(.horizontal, 16).padding(.bottom, 16).frame(width: 394).background(Color(red: 0.12,green: 0.12,blue: 0.135)).preferredColorScheme(.dark)
     }
+    private var titleRow: some View {
+        HStack(spacing: 6) {
+            Image(nsImage: MenuIcon.normal).renderingMode(.template).resizable().frame(width: 25, height: 22.5)
+                .foregroundStyle(violet)
+            Text("Lookout").font(.system(size: 17,weight: .semibold))
+            Spacer()
+            if let r = watch.current {
+                Text([r.name,r.device].filter { !$0.isEmpty }.joined(separator: " · ")).lineLimit(1).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder private var page: some View {
+        if let r = watch.current {
+            if tab == 0 {
+                let accent: Color = watch.audit?.anomaly == true ? .red : watch.warning || !watch.differences.isEmpty ? .orange : watch.audit == nil ? .secondary : .mint
+                HStack(alignment: .top,spacing: 11) {
+                    Image(systemName: watch.showsWarningIcon ? "exclamationmark.circle" : watch.audit == nil ? "clock" : "checkmark.circle.fill").foregroundStyle(accent).font(.title2)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(watch.headline).font(.headline)
+                        Text(watch.message)
+                            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false,vertical: true)
+                        if watch.audit?.explanation != nil {
+                            HStack {
+                                Button(watch.busy ? "Checking…" : "Retry") { watch.refresh(force: true) }
+                                    .disabled(watch.busy)
+                                Button("View checks") { tab = 1 }
+                            }.controlSize(.small).padding(.top, 3)
+                        } else if watch.canAcknowledge {
+                            HStack {
+                                Button("Mark reviewed") { watch.acknowledge() }
+                                if watch.history.count > 1 { Button("View history") { tab = 3 } }
+                            }.controlSize(.small).padding(.top,3)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }.padding(12).background(accent.opacity(0.08),in: RoundedRectangle(cornerRadius: 11))
+                    .overlay(RoundedRectangle(cornerRadius: 11).stroke(accent.opacity(0.32)))
+                VStack(spacing: 0) {
+                    if let a = watch.audit {
+                        resolver("globe", "Observed upstream", a.upstream, a, violet)
+                        if !r.all.isEmpty { Divider().padding(.leading, 35) }
+                    }
+                    VStack(spacing: 0) {
+                        ForEach(r.all, id: \.self) { ip in
+                            let sources = [ip == r.router ? "Router" : local(ip) ? "Local" : "External",
+                                           r.offered.contains(ip) ? "DHCP" : "",
+                                           r.system.contains(ip) ? "macOS" : ""]
+                            resolver(ip == r.router ? "wifi.router" : "server.rack",
+                                     sources.filter { !$0.isEmpty }.joined(separator: " · "),
+                                     ip, watch.audit, local(ip) ? violet : .orange)
+                            if ip != r.all.last { Divider().padding(.leading, 35) }
+                        }
+                    }
+                }
+                Text("Akamai samples one DNS path. IPwho.is estimates location. Passing checks can’t rule out compromise.").font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity,alignment: .leading).fixedSize(horizontal: false,vertical: true)
+            } else if tab == 1 {
+                checksPanel
+            } else if tab == 2 {
+                VStack(spacing: 12) {
+                    if let a = watch.audit {
+                        row("DNS checks",a.date.formatted(date:.omitted,time:.standard))
+                        row("Random .invalid",a.invalid)
+                        row("ipv4only.arpa",a.fixed)
+                        Divider()
+                    }
+                    row(watch.signal < 0 || r.name == "Wi-Fi" ? "Wi-Fi IPv4" : "Interface IPv4",watch.ip)
+                    row("Signal",watch.signal < 0 ? "\(watch.signal) dBm" : "")
+                    row("DHCP router",r.router)
+                    Divider()
+                    row("DHCP DNS",r.offered.joined(separator: "\n"))
+                    row("macOS DNS",r.system.joined(separator: "\n"))
+                }.padding(4)
+            } else {
+                historyRows
+            }
+        } else {
+            HStack {
+                ProgressView().controlSize(.small)
+                Text("Checking connection…").foregroundStyle(.secondary)
+            }.frame(height: 90)
+        }
+    }
+
     private var historyRows: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(watch.history.enumerated()), id: \.element.time) { index, event in
@@ -486,85 +512,81 @@ extension Panel {
 
     @ViewBuilder private var checksPanel: some View {
         if let report = watch.audit, let checks = report.checks {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 11) {
-                    if !report.missingChecks.isEmpty {
-                        section("Checks that didn’t finish")
-                        ForEach(report.missingChecks, id: \.self) { item in
-                            Text(item).font(.callout).fixedSize(horizontal: false, vertical: true)
-                        }
-                        Text("A missing result alone doesn’t mean the network is compromised.")
-                            .foregroundStyle(.secondary).font(.callout)
-                        Button(watch.busy ? "Checking…" : "Retry") { watch.refresh(force: true) }
-                            .controlSize(.small).disabled(watch.busy)
-                        Divider()
+            VStack(alignment: .leading, spacing: 11) {
+                if !report.missingChecks.isEmpty {
+                    section("Checks that didn’t finish")
+                    ForEach(report.missingChecks, id: \.self) { item in
+                        Text(item).font(.callout).fixedSize(horizontal: false, vertical: true)
                     }
-                    section("DNS comparison")
-                    ForEach(checks.dns, id: \.host) { item in
-                        DisclosureGroup {
-                            VStack(spacing: 6) {
-                                row("macOS", item.system.joined(separator: ", "))
-                                row("Google", item.google.joined(separator: ", "))
-                                row("Cloudflare", item.cloudflare.joined(separator: ", "))
-                            }.font(.callout).padding(.top, 6)
-                        } label: {
-                            HStack {
-                                Text(item.host)
-                                Spacer()
-                                Text(item.result.rawValue)
-                                    .foregroundStyle(item.result == .unexpected || item.result == .different ? Color.orange : .secondary)
-                            }
-                        }
-                    }
-                    Text("Google and Cloudflare use encrypted DNS. Regional routing can change Apple’s addresses.")
-                        .font(.callout).foregroundStyle(.secondary)
+                    Text("A missing result alone doesn’t mean the network is compromised.")
+                        .foregroundStyle(.secondary).font(.callout)
+                    Button(watch.busy ? "Checking…" : "Retry") { watch.refresh(force: true) }
+                        .controlSize(.small).disabled(watch.busy)
                     Divider()
-                    section("HTTPS certificates")
-                    ForEach(checks.tls, id: \.host) { cert in
-                        DisclosureGroup {
-                            row("Trust anchor", cert.name ?? "")
-                            Text(cert.anchor ?? "Unavailable").font(.system(.caption,design:.monospaced))
-                                .textSelection(.enabled).foregroundStyle(.secondary)
-                        } label: {
-                            row(cert.host, cert.accepted.map { $0 ? "Accepted" : "Rejected" } ?? "")
+                }
+                section("DNS comparison")
+                ForEach(checks.dns, id: \.host) { item in
+                    DisclosureGroup {
+                        VStack(spacing: 6) {
+                            row("macOS", item.system.joined(separator: ", "))
+                            row("Google", item.google.joined(separator: ", "))
+                            row("Cloudflare", item.cloudflare.joined(separator: ", "))
+                        }.font(.callout).padding(.top, 6)
+                    } label: {
+                        HStack {
+                            Text(item.host)
+                            Spacer()
+                            Text(item.result.rawValue)
+                                .foregroundStyle(item.result == .unexpected || item.result == .different ? Color.orange : .secondary)
                         }
                     }
-                    Divider()
-                    section("Reference")
-                    let hasValidReference = watch.reference?.audit?.checks != nil
-                    if let saved = watch.reference, let baseline = saved.audit?.checks {
-                        Text(saved.reading.name + " · " + (saved.audit?.date ?? saved.time).formatted())
-                        Text(watch.differences.isEmpty ? "No differences observed" : watch.differences.joined(separator: ", "))
-                            .foregroundStyle(watch.differences.isEmpty ? Color.secondary : .orange)
-                        let changed = checks.machine.changes(from: baseline.machine)
-                        if baseline.machine.connection != checks.machine.connection, !changed.isEmpty {
-                            Text("Mac settings and the gateway both differ from the reference.").foregroundStyle(.orange)
-                        }
-                    } else {
-                        Text("Save a comparison point on a network you trust. Lookout keeps it on this Mac until you replace or remove it.")
-                            .foregroundStyle(.secondary)
+                }
+                Text("Google and Cloudflare use encrypted DNS. Regional routing can change Apple’s addresses.")
+                    .font(.callout).foregroundStyle(.secondary)
+                Divider()
+                section("HTTPS certificates")
+                ForEach(checks.tls, id: \.host) { cert in
+                    DisclosureGroup {
+                        row("Trust anchor", cert.name ?? "")
+                        Text(cert.anchor ?? "Unavailable").font(.system(.caption,design:.monospaced))
+                            .textSelection(.enabled).foregroundStyle(.secondary)
+                    } label: {
+                        row(cert.host, cert.accepted.map { $0 ? "Accepted" : "Rejected" } ?? "")
                     }
-                    HStack {
-                        Button(hasValidReference ? "Replace reference…" : "Save reference…") { pendingReference = watch.history.first }
-                            .disabled(watch.busy || report.anomaly || report.incomplete || checks.differs)
-                            .alert("Use the current settings as a reference?", isPresented: Binding(get: { pendingReference != nil }, set: { if !$0 { pendingReference = nil } }), presenting: pendingReference) { snapshot in
-                                Button("Save") { watch.setReference(snapshot) }
-                                Button("Cancel", role: .cancel) {}
-                            } message: { _ in Text("Only save a connection you trust. Future checks compare DNS, the gateway, certificate anchors and Mac settings with this snapshot.") }
-                        if watch.reference != nil { Button("Remove") { watch.setReference(nil) } }
-                    }.controlSize(.small)
-                    Divider()
-                    section("Mac settings")
-                    let previous = watch.reference ?? watch.history.dropFirst().first
-                    let state = checks.machine
-                    row("Gateway ID",state.connection.map { String($0.prefix(10)) } ?? "")
-                    forSettings(state, previous?.audit?.checks?.machine)
-                    Text("Only fingerprints are stored for trust settings, proxies, profiles and enrollment. A gateway ID can change or be imitated.")
-                        .font(.callout).foregroundStyle(.secondary)
-                }.padding(.horizontal, 3).padding(.vertical, 4)
-            }
-            .gutterScroll()
-            .beneathTabs(underlap, height: 340)
+                }
+                Divider()
+                section("Reference")
+                let hasValidReference = watch.reference?.audit?.checks != nil
+                if let saved = watch.reference, let baseline = saved.audit?.checks {
+                    Text(saved.reading.name + " · " + (saved.audit?.date ?? saved.time).formatted())
+                    Text(watch.differences.isEmpty ? "No differences observed" : watch.differences.joined(separator: ", "))
+                        .foregroundStyle(watch.differences.isEmpty ? Color.secondary : .orange)
+                    let changed = checks.machine.changes(from: baseline.machine)
+                    if baseline.machine.connection != checks.machine.connection, !changed.isEmpty {
+                        Text("Mac settings and the gateway both differ from the reference.").foregroundStyle(.orange)
+                    }
+                } else {
+                    Text("Save a comparison point on a network you trust. Lookout keeps it on this Mac until you replace or remove it.")
+                        .foregroundStyle(.secondary)
+                }
+                HStack {
+                    Button(hasValidReference ? "Replace reference…" : "Save reference…") { pendingReference = watch.history.first }
+                        .disabled(watch.busy || report.anomaly || report.incomplete || checks.differs)
+                        .alert("Use the current settings as a reference?", isPresented: Binding(get: { pendingReference != nil }, set: { if !$0 { pendingReference = nil } }), presenting: pendingReference) { snapshot in
+                            Button("Save") { watch.setReference(snapshot) }
+                            Button("Cancel", role: .cancel) {}
+                        } message: { _ in Text("Only save a connection you trust. Future checks compare DNS, the gateway, certificate anchors and Mac settings with this snapshot.") }
+                    if watch.reference != nil { Button("Remove") { watch.setReference(nil) } }
+                }.controlSize(.small)
+                Divider()
+                section("Mac settings")
+                let previous = watch.reference ?? watch.history.dropFirst().first
+                let state = checks.machine
+                row("Gateway ID",state.connection.map { String($0.prefix(10)) } ?? "")
+                forSettings(state, previous?.audit?.checks?.machine)
+                Text("Only fingerprints are stored for trust settings, proxies, profiles and enrollment. A gateway ID can change or be imitated.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }.padding(.horizontal, 3).padding(.vertical, 4)
         } else {
             Text("Waiting for checks…").foregroundStyle(.secondary)
         }
@@ -581,13 +603,6 @@ extension Panel {
 }
 
 private extension View {
-    func beneathTabs(_ overlap: CGFloat, height: CGFloat) -> some View {
-        contentMargins(.top, overlap, for: .scrollContent)
-            .contentMargins(.top, overlap, for: .scrollIndicators)
-            .frame(height: height + overlap)
-            .padding(.top, -overlap)
-    }
-
     func gutterScroll() -> some View {
         contentMargins(.horizontal, 16, for: .scrollContent)
             .contentMargins(.trailing, 3, for: .scrollIndicators)
