@@ -14,6 +14,7 @@ import Network
     private var timer: Timer?
     private var refreshTask: Task<Void, Never>?
     private var debounceTask: Task<Void, Never>?
+    private var scanning = false
     private var pathRetries = 0
 
     private var state: WatchState {
@@ -69,14 +70,16 @@ import Network
             guard !Task.isCancelled, let self else { return }
             self.refreshTask?.cancel()
             self.refreshTask = nil
+            self.scanning = false
             self.busy = false
             if resetRetries { self.pathRetries = 0 }
             self.refresh(force: true)
         }
     }
     func refresh(force: Bool = false) {
-        guard !busy else { return }
-        busy = true
+        guard !scanning else { return }
+        scanning = true
+        if force || checked == nil { busy = true }
         refreshTask = Task { @MainActor [weak self] in
             guard let self else { return }
             let (reading, address, strength) = await Reading.scan()
@@ -84,12 +87,14 @@ import Network
             let changed = history.first?.reading != reading
             let probe = changed || force || checked == nil || (audit?.date.timeIntervalSinceNow ?? -999) < -300
             if probe {
+                busy = true
                 let report = await Audit.run(reading)
                 guard !Task.isCancelled else { return }
                 let finalReading = await Reading.scan().0
                 guard !Task.isCancelled else { return }
                 // A network switch can split one set of probes across two paths.
                 if finalReading != reading {
+                    scanning = false
                     busy = false
                     refreshTask = nil
                     if pathRetries < 3 {
@@ -114,12 +119,13 @@ import Network
             ip = address
             signal = strength
             checked = Date()
+            scanning = false
             busy = false
             refreshTask = nil
         }
     }
     func clearHistory() {
-        guard !busy, history.count > 1 else { return }
+        guard !scanning, !busy, history.count > 1 else { return }
         history = Array(history.prefix(1))
         save()
     }
@@ -264,7 +270,17 @@ struct Panel: View {
             }
             Divider()
             HStack {
-                Button { watch.refresh(force:true); copied = "" } label: { Image(systemName: "arrow.clockwise").offset(y: -1) }.disabled(watch.busy).help("Refresh DNS checks").accessibilityLabel("Refresh DNS checks")
+                Button {
+                    guard !watch.busy else { return }
+                    watch.refresh(force: true)
+                    copied = ""
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .symbolEffect(.rotate.clockwise, options: .repeat(.continuous), isActive: watch.busy)
+                        .offset(y: -1)
+                }
+                .allowsHitTesting(!watch.busy)
+                .help("Refresh DNS checks").accessibilityLabel("Refresh DNS checks")
                 if watch.busy { Text("Checking…").foregroundStyle(.secondary) } else if let date = watch.audit?.date { Text(date,style: .time).foregroundStyle(.secondary).monospacedDigit() }
                 Spacer()
                 Toggle(isOn: Binding(get: { watch.login == .enabled }, set: { watch.setLogin($0) })) {
@@ -279,7 +295,11 @@ struct Panel: View {
                 Text(message).font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
         }.padding(16).frame(width: 394).background(Color(red: 0.12,green: 0.12,blue: 0.135)).preferredColorScheme(.dark)
-        .onAppear { watch.login = SMAppService.mainApp.status; watch.refresh(); copied = "" }
+        .onAppear {
+            watch.login = SMAppService.mainApp.status
+            if watch.checked == nil { watch.refresh() }
+            copied = ""
+        }
     }
     private var historyRows: some View {
         VStack(alignment: .leading, spacing: 10) {
