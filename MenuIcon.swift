@@ -5,7 +5,7 @@ enum MenuIcon {
     static let warning = make(true)
 
     private static func make(_ alert: Bool) -> NSImage {
-        let size = NSSize(width: alert ? 25 : 20, height: 18)
+        let size = NSSize(width: 20, height: 18)
         let image = NSImage(size: size, flipped: true) { _ in
             NSColor.black.set()
 
@@ -20,9 +20,12 @@ enum MenuIcon {
             NSGraphicsContext.restoreGraphicsState()
 
             if alert {
-                NSBezierPath(roundedRect: NSRect(x: 21.5, y: 2, width: 2, height: 10),
-                             xRadius: 1, yRadius: 1).fill()
-                NSBezierPath(ovalIn: NSRect(x: 21.25, y: 14, width: 2.5, height: 2.5)).fill()
+                let context = NSGraphicsContext.current!.cgContext
+                context.saveGState()
+                context.setBlendMode(.clear)
+                context.fillEllipse(in: CGRect(x: 6, y: 5, width: 8, height: 8))
+                context.restoreGState()
+                context.fillEllipse(in: CGRect(x: 7.5, y: 6.5, width: 5, height: 5))
             }
             return true
         }
