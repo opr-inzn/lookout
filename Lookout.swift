@@ -299,11 +299,9 @@ struct Panel: View {
             VStack(spacing: 0) {
                 ScrollView {
                     VStack(spacing: panelSpacing) {
-                        titleRow.frame(height: titleHeight)
-                        Color.clear.frame(height: SectionPicker.height)
                         page
                     }
-                    .padding(.top, topInset)
+                    .padding(.top, tabOrigin + SectionPicker.height + panelSpacing)
                     .padding(.bottom, tab == 3 ? 11 : panelSpacing)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { [tab] height in
                         pageHeights[tab] = ceil(height)
@@ -313,15 +311,19 @@ struct Panel: View {
                 .frame(height: viewport)
                 .scrollBounceBehavior(.basedOnSize)
                 .onScrollGeometryChange(for: CGFloat.self) { geometry in
-                    min(tabOrigin - pinnedInset, max(0, geometry.contentOffset.y))
+                    // Rubber-banding belongs to the page, never the header.
+                    let travel = max(0, geometry.contentSize.height - geometry.containerSize.height)
+                    return min(tabOrigin - pinnedInset, travel, max(0, geometry.contentOffset.y))
                 } action: { _, offset in
                     scrollOffset = offset
                 }
                 .id(tab)
                 .overlay(alignment: .top) {
-                    // One picker stays mounted across tab changes. Only the title scrolls away.
-                    SectionPicker(selection: $tab, titles: tabs)
-                        .offset(y: tabOrigin - scrollOffset)
+                    VStack(spacing: panelSpacing) {
+                        titleRow.frame(height: titleHeight)
+                        SectionPicker(selection: $tab, titles: tabs)
+                    }
+                    .offset(y: topInset - scrollOffset)
                 }
                 .onChange(of: tab) { scrollOffset = 0 }
                 Divider()
