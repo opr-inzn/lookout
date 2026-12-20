@@ -746,11 +746,7 @@ private struct SectionPicker: View {
         }
         .padding(3)
         .background {
-            if #available(macOS 26, *) {
-                Color.clear.glassEffect(.regular.tint(.black.opacity(0.20)), in: Capsule())
-            } else {
-                Capsule().fill(.thickMaterial)
-            }
+            Color.clear.glassEffect(.regular.tint(.black.opacity(0.20)), in: Capsule())
         }
     }
 }

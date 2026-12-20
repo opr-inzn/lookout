@@ -21,7 +21,7 @@ These checks cover specific names and moments. They can miss selective intercept
 
 ## Build and test
 
-On macOS 15 or later with Xcode command line tools, use an ad hoc build for development.
+On macOS 26 or later with Xcode command line tools, use an ad hoc build for development.
 
 ```sh
 ./build.sh
@@ -42,4 +42,4 @@ Set `SIGN_IDENTITY` to a Developer ID Application identity and `NOTARY_PROFILE` 
 ./notarize.sh
 ```
 
-The signed build uses the hardened runtime and a secure timestamp, targets macOS 15.0+ as a universal (`arm64` + `x86_64`) binary and includes an app icon. The release script submits `Lookout.app` to Apple, staples and validates the ticket, checks Gatekeeper and packages the stapled app in `.build/Lookout.zip`.
+The signed build uses the hardened runtime and a secure timestamp, targets macOS 26.0+ as a universal (`arm64` + `x86_64`) binary and includes an app icon. The release script submits `Lookout.app` to Apple, staples and validates the ticket, checks Gatekeeper and packages the stapled app in `.build/Lookout.zip`.

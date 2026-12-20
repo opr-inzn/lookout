@@ -16,19 +16,19 @@ cat > "$app/Info.plist" <<'PLIST'
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundleIconName</key><string>AppIcon</string>
-<key>LSMinimumSystemVersion</key><string>15.0</string>
+<key>LSMinimumSystemVersion</key><string>26.0</string>
 <key>LSUIElement</key><true/>
 </dict></plist>
 PLIST
 
 # Compile the Liquid Glass icon (Assets.car) plus an AppIcon.icns fallback. actool needs absolute paths.
 xcrun actool "$PWD/AppIcon.icon" --compile "$app/Resources" \
-    --platform macosx --minimum-deployment-target 15.0 --app-icon AppIcon \
+    --platform macosx --minimum-deployment-target 26.0 --app-icon AppIcon \
     --output-partial-info-plist "$stage/icon.plist" >/dev/null
 
 sources=(Network.swift Audit.swift Checks.swift MenuIcon.swift Lookout.swift)
-swiftc -O -strict-concurrency=complete -target arm64-apple-macosx15.0 "${sources[@]}" -o "$stage/Lookout-arm64"
-swiftc -O -strict-concurrency=complete -target x86_64-apple-macosx15.0 "${sources[@]}" -o "$stage/Lookout-x86_64"
+swiftc -O -strict-concurrency=complete -target arm64-apple-macosx26.0 "${sources[@]}" -o "$stage/Lookout-arm64"
+swiftc -O -strict-concurrency=complete -target x86_64-apple-macosx26.0 "${sources[@]}" -o "$stage/Lookout-x86_64"
 lipo -create "$stage/Lookout-arm64" "$stage/Lookout-x86_64" -output "$app/MacOS/Lookout"
 
 if [[ -n "${SIGN_IDENTITY:-}" ]]; then
