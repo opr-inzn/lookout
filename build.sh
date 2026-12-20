@@ -15,7 +15,7 @@ cat > "$app/Info.plist" <<'PLIST'
 <key>LSUIElement</key><true/>
 </dict></plist>
 PLIST
-swiftc -O Network.swift Audit.swift Lookout.swift -o "$app/MacOS/Lookout"
+swiftc -O Network.swift Audit.swift MenuIcon.swift Lookout.swift -o "$app/MacOS/Lookout"
 codesign --force --sign - "$stage/Lookout.app"
 ditto "$stage/Lookout.app" Lookout.app
 codesign --verify Lookout.app

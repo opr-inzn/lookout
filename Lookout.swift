@@ -84,7 +84,7 @@ struct Event: Codable {
         MenuBarExtra {
             Panel(watch: watch)
         } label: {
-            Image(systemName: watch.warning ? "exclamationmark.triangle.fill" : "wifi.circle")
+            Image(nsImage: watch.warning ? MenuIcon.warning : MenuIcon.normal)
                 .accessibilityLabel(watch.warning ? "Lookout – Review DNS" : "Lookout")
         }.menuBarExtraStyle(.window)
     }
