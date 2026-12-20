@@ -76,18 +76,63 @@ struct Audit: Codable, Equatable {
     var incomplete: Bool {
         invalid == "Inconclusive" || fixed == "Inconclusive" || checks?.incomplete == true
     }
+    var missingChecks: [String] {
+        var items = [String]()
+        if invalid == "Inconclusive" { items.append("DNS for a nonexistent domain") }
+        if fixed == "Inconclusive" { items.append("DNS for ipv4only.arpa") }
+        if let checks {
+            for test in checks.dns where test.result == .unknown {
+                var sources = [String]()
+                if test.system.isEmpty { sources.append("macOS") }
+                if test.google.isEmpty { sources.append("Google") }
+                if test.cloudflare.isEmpty { sources.append("Cloudflare") }
+                items.append("DNS for " + test.host + " (" + sources.joined(separator: ", ") + ")")
+            }
+            for cert in checks.tls where cert.accepted == nil || cert.anchor == nil {
+                items.append("Certificate for " + cert.host)
+            }
+            items += MachineState.categories.filter { checks.machine.fingerprints[$0] == nil }
+        }
+        return items
+    }
     var title: String {
-        if checks?.rejected == true { return "Certificate rejected" }
+        if checks?.rejected == true { return "Don’t sign in on this network" }
         if anomaly { return "Possible DNS redirection" }
-        if checks?.differs == true { return "Inconsistent DNS answers" }
-        if incomplete { return "Insufficient evidence" }
+        if checks?.differs == true { return "DNS answers disagree" }
+        if incomplete { return missingChecks.count == 1 ? "One check didn’t finish" : "Some checks didn’t finish" }
         return checks == nil ? "Both DNS checks passed" : "No anomalies detected"
     }
     var explanation: String? {
-        if checks?.rejected == true { return "macOS rejected a certificate. Avoid signing in until you’ve checked the connection." }
-        if anomaly { return "An unexpected address can indicate filtering, a captive portal or redirection." }
-        if checks?.differs == true { return "A test domain differs from an encrypted DNS response." }
-        if incomplete { return "Some results are unavailable. Open Checks for details." }
+        if let rejected = checks?.tls.first(where: { $0.accepted == false }) {
+            return "macOS rejected the certificate for " + rejected.host + ". Don’t bypass the warning. Switch to a trusted connection and check again."
+        }
+        if anomaly {
+            let reason: String
+            if invalid == "Unexpected answer" { reason = "A nonexistent domain returned an address." }
+            else if fixed == "Unexpected answer" { reason = "ipv4only.arpa returned an unexpected address." }
+            else { reason = (checks?.dns.first { $0.result == .unexpected }?.host ?? "A test site") + " returned a nonpublic address." }
+            return reason + " A Wi-Fi sign-in page can cause this. Use a trusted connection for sensitive tasks."
+        }
+        if let mismatch = checks?.dns.first(where: { $0.result == .different }) {
+            return "Your Mac got a different address for " + mismatch.host + ". Retry on your phone’s hotspot before signing in. VPNs and filters can also change DNS."
+        }
+        if incomplete {
+            let items = missingChecks
+            let detail: String
+            if items.count == 1, let first = items.first {
+                detail = "Unavailable · " + first
+            } else {
+                var groups = [String]()
+                if items.contains(where: { $0.hasPrefix("DNS for") }) { groups.append("DNS") }
+                if items.contains(where: { $0.hasPrefix("Certificate for") }) { groups.append("HTTPS certificates") }
+                if items.contains(where: MachineState.categories.contains) { groups.append("Mac settings") }
+                detail = "Unavailable · " + groups.joined(separator: ", ")
+            }
+            if items.allSatisfy(MachineState.categories.contains) {
+                return detail + "\nRetry, then review these settings in System Settings or Keychain Access if they’re still unavailable."
+            }
+            return detail + "\nThis may be temporary. Retry now or use your phone’s hotspot before signing in."
+        }
         return nil
     }
     func changes(from old: Audit) -> [String] {
@@ -104,12 +149,18 @@ struct Audit: Codable, Equatable {
             let nowDNS = Dictionary(checks.dns.map { ($0.host, $0.result) }, uniquingKeysWith: { _, latest in latest })
             let oldDNS = Dictionary(before.dns.map { ($0.host, $0.result) }, uniquingKeysWith: { _, latest in latest })
             if nowDNS != oldDNS &&
-                (checks.differs || before.differs || checks.unexpected || before.unexpected) {
+                (checks.differs || before.differs || checks.unexpected || before.unexpected ||
+                 nowDNS.filter { $0.value == .unknown } != oldDNS.filter { $0.value == .unknown }) {
                 result.append("DNS comparison")
             }
             let nowTLS = Dictionary(checks.tls.map { ($0.host, $0.accepted) }, uniquingKeysWith: { _, latest in latest })
             let oldTLS = Dictionary(before.tls.map { ($0.host, $0.accepted) }, uniquingKeysWith: { _, latest in latest })
             if nowTLS != oldTLS { result.append("HTTPS validation") }
+        }
+        if let checks, let before = old.checks {
+            for key in MachineState.categories where (checks.machine.fingerprints[key] == nil) != (before.machine.fingerprints[key] == nil) {
+                if !result.contains(key) { result.append(key) }
+            }
         }
         if invalid != old.invalid || fixed != old.fixed { result.append("DNS probes") }
         if let a = upstream, let b = old.upstream, let now = labels[a], let prior = old.labels[b], now != prior {
@@ -197,10 +248,18 @@ struct WatchState {
         if current != reference.reading { changes.insert("Wi-Fi or DNS settings", at: 0) }
         return changes
     }
+    var recovered: Bool {
+        guard history.count > 1, let now = audit, now.checks != nil, now.explanation == nil,
+              let prior = history[1].audit, prior.incomplete, !prior.anomaly, prior.checks?.differs != true,
+              let changes = history.first?.changes, !changes.isEmpty,
+              changes.allSatisfy({ ["DNS comparison", "DNS probes", "HTTPS validation"].contains($0) }),
+              history[0].reading == history[1].reading, differences.isEmpty else { return false }
+        return true
+    }
     var needsReview: Bool {
         guard let r = current else { return false }
         return reviewed != history.first?.time &&
-            (history.count > 1 || r.external || r.system.isEmpty || Set(r.system) != Set(r.offered)
+            ((history.count > 1 && !recovered) || r.external || r.system.isEmpty || Set(r.system) != Set(r.offered)
              || audit?.checks?.machine.proxyEnabled == true || !differences.isEmpty)
     }
     var warning: Bool {
@@ -212,19 +271,134 @@ struct WatchState {
     var canAcknowledge: Bool {
         needsReview && audit != nil && audit?.explanation == nil
     }
+    private var reviewItems: [String] {
+        if !differences.isEmpty { return differences }
+        if needsReview { return history.first?.changes ?? [] }
+        return []
+    }
     var headline: String {
         guard let audit else { return "Checking connection…" }
         if audit.explanation != nil { return audit.title }
-        if needsReview { return "Configuration to review" }
-        if !differences.isEmpty { return "Different from reference" }
+        if recovered && !needsReview { return "Checks passed" }
+        if !needsReview && !differences.isEmpty { return "Different from reference" }
+        if needsReview {
+            if reviewItems.contains(where: MachineState.categories.contains) { return "Mac security settings changed" }
+            if reviewItems.contains(where: { $0.hasSuffix("trust anchor") }) {
+                return "Certificate authority changed"
+            }
+            if reviewItems == ["HTTPS validation"] { return "Certificate checks now pass" }
+            if reviewItems == ["DNS probes"] || reviewItems == ["DNS comparison"] { return "DNS checks now pass" }
+            if reviewItems.contains("Upstream provider or country") { return "DNS provider or location changed" }
+            if reviewItems.contains("Network identity") { return "Check the Wi-Fi gateway" }
+            if current?.system.isEmpty == true { return "No DNS servers found" }
+            if audit.checks?.machine.proxyEnabled == true { return "A proxy is enabled" }
+            if reviewItems.contains("Wi-Fi or DNS settings") { return "Wi-Fi or DNS settings changed" }
+            if current?.external == true { return "Check your DNS provider" }
+            return "Check your DNS settings"
+        }
         return audit.title
     }
     var message: String {
         if let reason = audit?.explanation { return reason }
-        if !differences.isEmpty { return "Since reference · " + differences.joined(separator: ", ") }
-        if needsReview, let changes = history.first?.changes, !changes.isEmpty {
-            return "Changed · " + changes.joined(separator: ", ")
+        if recovered && !needsReview { return "The unavailable checks completed successfully. No action needed for this result." }
+        if needsReview || !differences.isEmpty {
+            if reviewItems.contains(where: MachineState.categories.contains) {
+                return reviewItems.joined(separator: ", ") + ". If you didn’t expect this, pause sign-ins and review these settings in System Settings or Keychain Access."
+            }
+            if let anchor = reviewItems.first(where: { $0.hasSuffix("trust anchor") }) {
+                let host = anchor.dropLast(" trust anchor".count)
+                return "A different authority now vouches for " + host + ". Certificates can rotate. Check again on a trusted network before signing in."
+            }
+            if reviewItems == ["HTTPS validation"] || reviewItems == ["DNS probes"] || reviewItems == ["DNS comparison"] {
+                return "The latest checks passed. Compare the earlier result in History before dismissing this notice."
+            }
+            if current?.system.isEmpty == true { return "Your Mac lists no DNS servers. Reconnect to Wi-Fi and check again." }
+            if audit?.checks?.machine.proxyEnabled == true {
+                return "Confirm the proxy belongs to your VPN or organization before signing in."
+            }
+            if reviewItems.contains("Upstream provider or country") {
+                return "DNS providers can change when you switch Wi-Fi or VPNs. If this was unexpected, check again on a trusted network before signing in."
+            }
+            if reviewItems.contains("Network identity") {
+                return "Lookout saw a different gateway or couldn’t identify it. Confirm the Wi-Fi name with the network owner or use your hotspot."
+            }
+            return "Your DNS settings may reflect a VPN or a new Wi-Fi network. If you weren’t expecting a change, use a trusted connection before signing in."
         }
         return current?.title ?? ""
+    }
+}
+
+extension Event {
+    // Derive transitions from adjacent observations, including records from older builds.
+    func transitions(from previous: Event?) -> [String] {
+        guard let previous else { return [] }
+        var lines = [String]()
+        func change(_ label: String, _ old: String?, _ new: String?) {
+            guard old != new else { return }
+            lines.append(label + " · " + (old ?? "Unavailable") + " → " + (new ?? "Unavailable"))
+        }
+        let before = previous.audit, after = audit
+        if let old = before?.checks, let now = after?.checks {
+            func compact(_ label: String, _ pairs: [(String,String,String)]) {
+                guard let first = pairs.first else { return }
+                if pairs.count > 1 && pairs.allSatisfy({ $0.1 == first.1 && $0.2 == first.2 }) {
+                    change(label, first.1, first.2)
+                } else {
+                    for (host, a, b) in pairs { change(label + " · " + host, a, b) }
+                }
+            }
+            func dns(_ result: Finding) -> String {
+                switch result {
+                case .match, .variable: return "Passed"
+                case .unknown: return "Unavailable"
+                default: return result.rawValue
+                }
+            }
+            func tls(_ result: Bool?) -> String {
+                result.map { $0 ? "Accepted" : "Rejected" } ?? "Unavailable"
+            }
+            compact("DNS", now.dns.compactMap { test in
+                guard let prior = old.dns.first(where: { $0.host == test.host }),
+                      dns(test.result) != dns(prior.result) else { return nil }
+                return (test.host, dns(prior.result), dns(test.result))
+            })
+            compact("HTTPS", now.tls.compactMap { test in
+                guard let prior = old.tls.first(where: { $0.host == test.host }),
+                      test.accepted != prior.accepted else { return nil }
+                return (test.host, tls(prior.accepted), tls(test.accepted))
+            })
+            for host in now.changedRoots(from: old) {
+                let a = old.tls.first { $0.host == host }?.name
+                let b = now.tls.first { $0.host == host }?.name
+                if a == b { lines.append(host + " · Trust anchor changed") }
+                else { change(host, a, b) }
+            }
+            change("Proxy", old.machine.proxyEnabled ? "On" : "Off", now.machine.proxyEnabled ? "On" : "Off")
+            for key in MachineState.categories where old.machine.fingerprints[key] != now.machine.fingerprints[key] {
+                if key == "Proxies" && old.machine.proxyEnabled != now.machine.proxyEnabled { continue }
+                if old.machine.fingerprints[key] == nil { lines.append(key + " · Available again") }
+                else { lines.append(key + (now.machine.fingerprints[key] == nil ? " · Unavailable" : " · Changed")) }
+            }
+            if old.machine.connection != now.machine.connection {
+                change("Gateway ID", old.machine.connection.map { String($0.prefix(8)) },
+                       now.machine.connection.map { String($0.prefix(8)) })
+            }
+        }
+        if let before, let after {
+            change("Nonexistent domain", before.invalid, after.invalid)
+            change("ipv4only.arpa", before.fixed, after.fixed)
+            if let a = before.upstream, let b = after.upstream {
+                if let old = before.labels[a], let new = after.labels[b], old != new {
+                    change("Provider",old,new)
+                } else if changes?.contains("Upstream resolver") == true || lines.isEmpty {
+                    change("Upstream",a,b)
+                }
+            }
+        }
+        change("Network",previous.reading.name,reading.name)
+        change("Router",previous.reading.router,reading.router)
+        change("DHCP",previous.reading.offered.joined(separator:", "),reading.offered.joined(separator:", "))
+        change("macOS DNS",previous.reading.system.joined(separator:", "),reading.system.joined(separator:", "))
+        return lines.isEmpty ? changes ?? [] : lines
     }
 }

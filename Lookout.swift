@@ -16,6 +16,7 @@ import Network
     private var refreshTask: Task<Void, Never>?
     private var debounceTask: Task<Void, Never>?
     private var scanning = false
+    private var retryRequested = false
     private var pathRetries = 0
 
     private var state: WatchState {
@@ -78,7 +79,10 @@ import Network
         }
     }
     func refresh(force: Bool = false) {
-        guard !scanning else { return }
+        guard !scanning else {
+            if force && !busy { retryRequested = true }
+            return
+        }
         scanning = true
         if force || checked == nil { busy = true }
         refreshTask = Task { @MainActor [weak self] in
@@ -86,7 +90,8 @@ import Network
             let (reading, address, strength) = await Reading.scan()
             guard !Task.isCancelled else { return }
             let changed = history.first?.reading != reading
-            let probe = changed || force || checked == nil || (audit?.date.timeIntervalSinceNow ?? -999) < -300
+            let probe = changed || force || retryRequested || checked == nil || (audit?.date.timeIntervalSinceNow ?? -999) < -300
+            retryRequested = false
             if probe {
                 busy = true
                 let report = await Audit.run(reading)
@@ -142,10 +147,26 @@ import Network
     var body: some Scene { Settings { EmptyView() } }
 }
 
-@MainActor final class StatusController: NSObject, NSApplicationDelegate, NSPopoverDelegate {
+private final class MenuPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override func cancelOperation(_ sender: Any?) { orderOut(nil) }
+}
+
+@MainActor final class StatusController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let watch = Watch()
-    private let popover = NSPopover()
+    private let panel = MenuPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                                  backing: .buffered, defer: false)
+    private var outsideClick: Any?
+    private var contentSize = NSSize(width: 394, height: 240)
     private var item: NSStatusItem?
+    private final class SelectionBackground: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func draw(_ dirtyRect: NSRect) {
+            NSColor.labelColor.withAlphaComponent(0.16).setFill()
+            bounds.fill()
+        }
+    }
+    private let selection = SelectionBackground()
     private var observation: AnyCancellable?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -153,22 +174,60 @@ import Network
         item = status
         status.autosaveName = "Item-0"
         guard let button = status.button else { return }
+        updateIcon()
+        // AppKit releases the button highlight on mouse up. Keep a separate
+        // rounded background visible for the full lifetime of the popover.
+        selection.frame = button.bounds.insetBy(dx: 0, dy: 0.5)
+        selection.autoresizingMask = [.width, .height]
+        selection.wantsLayer = true
+        selection.layer?.cornerRadius = selection.bounds.height / 2
+        selection.layer?.masksToBounds = true
+        selection.isHidden = true
+        selection.setAccessibilityElement(false)
+        button.addSubview(selection)
         button.target = self
         button.action = #selector(toggle)
         // Show on press, like a native menu, even if the user holds the button down.
         button.sendAction(on: [.leftMouseDown, .rightMouseDown])
-        updateIcon()
         observation = watch.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] _ in
             self?.updateIcon()
         }
 
-        let host = NSHostingController(rootView: Panel(watch: watch))
-        host.sizingOptions = [.preferredContentSize]
-        popover.contentViewController = host
-        popover.behavior = .transient
-        popover.animates = false
-        popover.delegate = self
+        panel.title = "Lookout"
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.hidesOnDeactivate = false
+        panel.level = .popUpMenu
+        panel.animationBehavior = .none
+        panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .transient]
+        panel.delegate = self
+        let content = Panel(watch: watch)
+            .fixedSize(horizontal: false, vertical: true)
+            .clipShape(RoundedRectangle(cornerRadius: 18))
+            .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(.white.opacity(0.17)))
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { [weak self] size in
+                guard let self, size.width > 0, size.height > 0 else { return }
+                self.contentSize = size
+                if self.panel.isVisible { self.positionPanel() }
+            }
+        let host = NSHostingController(rootView: content)
+        host.sizingOptions = []
+        panel.contentViewController = host
+        contentSize = host.sizeThatFits(in: CGSize(width: 394, height: 1000))
+        panel.setContentSize(contentSize)
         host.view.layoutSubtreeIfNeeded()
+    }
+
+    private func positionPanel() {
+        guard let button = item?.button, let window = button.window, let screen = window.screen else { return }
+        let anchor = window.convertToScreen(button.convert(button.bounds, to: nil))
+        let width = ceil(contentSize.width), height = ceil(contentSize.height)
+        let x = min(max(anchor.midX - width / 2, screen.frame.minX + 6), screen.frame.maxX - width - 6)
+        let top = min(anchor.minY, screen.visibleFrame.maxY) - 1
+        panel.setFrame(NSRect(x: round(x), y: floor(top) - height, width: width, height: height),
+                       display: true, animate: false)
+        panel.invalidateShadow()
     }
 
     private func updateIcon() {
@@ -178,18 +237,31 @@ import Network
     }
 
     @objc private func toggle() {
-        guard let button = item?.button else { return }
-        if popover.isShown {
-            popover.performClose(nil)
+        if panel.isVisible {
+            dismiss()
             return
         }
-        button.highlight(true)
-        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-        popover.contentViewController?.view.window?.makeKey()
+        positionPanel()
+        selection.isHidden = false
+        panel.makeKeyAndOrderFront(nil)
+        outsideClick = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in
+            self?.dismiss()
+        }
+        Task { @MainActor in
+            let status = await Task.detached { SMAppService.mainApp.status }.value
+            if status != watch.login { watch.login = status }
+        }
     }
 
-    func popoverDidClose(_ notification: Notification) {
-        item?.button?.highlight(false)
+    func windowDidResignKey(_ notification: Notification) {
+        if panel.attachedSheet == nil { dismiss() }
+    }
+
+    private func dismiss() {
+        if let outsideClick { NSEvent.removeMonitor(outsideClick) }
+        outsideClick = nil
+        selection.isHidden = true
+        if panel.isVisible { panel.orderOut(nil) }
     }
 }
 
@@ -197,13 +269,18 @@ struct Panel: View {
     @ObservedObject var watch: Watch
     @State private var tab = 0
     @State private var copied = ""
-    @State private var historyHeight: CGFloat = 264
+    private let panelSpacing: CGFloat = 13
+    @State private var historyHeight: CGFloat = 355
+    @State private var firstEntryHeight: CGFloat = 0
+    private var viewport: CGFloat {
+        min(historyHeight, panelSpacing + max(342, min(470, firstEntryHeight + 10)))
+    }
     @State private var confirm = false
     @State private var pendingReference: Event?
     private let tabs = ["DNS", "Checks", "Connection", "History"]
     let violet = Color(red: 0.63, green: 0.62, blue: 1)
     var body: some View {
-        VStack(spacing: 13) {
+        VStack(spacing: panelSpacing) {
             HStack(spacing: 6) {
                 Image(nsImage: MenuIcon.normal).renderingMode(.template).resizable().frame(width: 25, height: 22.5)
                     .foregroundStyle(violet)
@@ -213,18 +290,7 @@ struct Panel: View {
                     Text([r.name,r.device].filter { !$0.isEmpty }.joined(separator: " · ")).lineLimit(1).foregroundStyle(.secondary)
                 }
             }
-            HStack(spacing: 2) {
-                ForEach(tabs.indices, id: \.self) { i in
-                    Button { tab = i } label: {
-                        Text(tabs[i])
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(tab == i ? Color.white : Color.secondary)
-                            .frame(maxWidth: .infinity).frame(height: 27)
-                            .background(.white.opacity(tab == i ? 0.11 : 0), in: RoundedRectangle(cornerRadius: 7))
-                            .contentShape(Rectangle())
-                    }.buttonStyle(.plain).accessibilityAddTraits(tab == i ? .isSelected : [])
-                }
-            }.padding(3).background(.black.opacity(0.20), in: RoundedRectangle(cornerRadius: 10))
+            SectionPicker(selection: $tab, titles: tabs)
             if let r = watch.current {
                 if tab == 0 {
                     let accent: Color = watch.audit?.anomaly == true ? .red : watch.warning || !watch.differences.isEmpty ? .orange : watch.audit == nil ? .secondary : .mint
@@ -234,10 +300,16 @@ struct Panel: View {
                             Text(watch.headline).font(.headline)
                             Text(watch.message)
                                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false,vertical: true)
-                            if watch.canAcknowledge {
+                            if watch.audit?.explanation != nil {
+                                HStack {
+                                    Button(watch.busy ? "Checking…" : "Retry") { watch.refresh(force: true) }
+                                        .disabled(watch.busy)
+                                    Button("View checks") { tab = 1 }
+                                }.controlSize(.small).padding(.top, 3)
+                            } else if watch.canAcknowledge {
                                 HStack {
                                     Button("Mark reviewed") { watch.acknowledge() }
-                                    if watch.history.count > 1 { Button("Compare") { tab = 3 } }
+                                    if watch.history.count > 1 { Button("View history") { tab = 3 } }
                                 }.controlSize(.small).padding(.top,3)
                             }
                         }
@@ -288,24 +360,21 @@ struct Panel: View {
                     .gutterScroll()
                     .frame(height: min(300, 240 + 17 * CGFloat(max(0, r.system.count - 1) + max(0, r.offered.count - 1))))
                 } else {
-                    ScrollView {
-                        historyRows
-                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                                historyHeight = min(264, ceil(height))
-                            }
+                    VStack(spacing: 0) {
+                        ScrollView {
+                            historyRows
+                                .padding(.top, panelSpacing)
+                                .padding(.bottom, 11)
+                                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                                    historyHeight = ceil(height)
+                                }
+                        }
+                        .gutterScroll()
+                        .frame(height: viewport)
+                        .scrollBounceBehavior(.basedOnSize)
+                        .padding(.top, -panelSpacing)
+                        Divider()
                     }
-                    .gutterScroll()
-                    .frame(height: historyHeight)
-                    .scrollBounceBehavior(.basedOnSize)
-                    HStack {
-                        Text("Up to 50 configurations on this Mac").font(.caption).foregroundStyle(.secondary)
-                        Spacer()
-                        Button("Clear") { confirm = true }.disabled(watch.history.count < 2 || watch.busy)
-                            .alert("Clear previous configurations?",isPresented: $confirm) {
-                                Button("Clear",role: .destructive) { watch.clearHistory() }
-                                Button("Cancel",role: .cancel) {}
-                            }
-                    }.controlSize(.small)
                 }
             } else {
                 HStack {
@@ -313,7 +382,7 @@ struct Panel: View {
                     Text("Checking connection…").foregroundStyle(.secondary)
                 }.frame(height: 90)
             }
-            Divider()
+            if tab != 3 || watch.current == nil { Divider() }
             HStack {
                 Button {
                     guard !watch.busy else { return }
@@ -332,41 +401,36 @@ struct Panel: View {
                     Text("Open at Login").font(.subheadline)
                 }
                     .toggleStyle(.switch).tint(violet)
+                if tab == 3 {
+                    Button("Clear") { confirm = true }.disabled(watch.history.count < 2 || watch.busy)
+                        .alert("Clear previous configurations?", isPresented: $confirm) {
+                            Button("Clear", role: .destructive) { watch.clearHistory() }
+                            Button("Cancel", role: .cancel) {}
+                        }
+                }
                 Button("Quit") { NSApp.terminate(nil) }.keyboardShortcut("q")
             }.controlSize(.small)
+                .padding(.top, tab == 3 ? -3 : 0)
             if watch.login == .requiresApproval {
                 Button("Allow Lookout in Login Items…") { SMAppService.openSystemSettingsLoginItems() }
             } else if let message = watch.loginError {
                 Text(message).font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
         }.padding(16).frame(width: 394).background(Color(red: 0.12,green: 0.12,blue: 0.135)).preferredColorScheme(.dark)
-        .onAppear {
-            Task { @MainActor in
-                let status = await Task.detached { SMAppService.mainApp.status }.value
-                if status != watch.login { watch.login = status }
-            }
-            if watch.checked == nil { watch.refresh() }
-            copied = ""
-        }
     }
     private var historyRows: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ForEach(watch.history,id: \.time) { e in
-                HStack {
-                    Circle().fill(e.audit?.anomaly == true ? Color.red : violet).frame(width: 7, height: 7)
-                    Text(e.reading.name).bold()
-                    Spacer()
-                    Text(e.time.formatted(date: .abbreviated,time: .standard)).foregroundStyle(.secondary)
-                }
-                if let a = e.audit {
-                    row("Checks",a.title)
-                    if let changes = e.changes { row("Changed", changes.joined(separator: ", ")) }
-                    if let ip = a.upstream { row("Upstream",ip + "\n" + (a.labels[ip] ?? "Unknown")) }
-                }
-                row("Router",e.reading.router)
-                row("DHCP",e.reading.offered.joined(separator: ", "))
-                row("macOS",e.reading.system.joined(separator: ", "))
-                Divider()
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(watch.history.enumerated()), id: \.element.time) { index, event in
+                let previous = watch.history.dropFirst(index + 1).first
+                if index > 0 { Divider().padding(.vertical, 11) }
+                HistoryEntry(event: event, previous: previous,
+                             current: index == 0,
+                             review: index == 0 && watch.showsWarningIcon,
+                             guidance: watch.message,
+                             showChecks: { tab = 1 })
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                        if index == 0 { firstEntryHeight = ceil(height) }
+                    }
             }
         }
     }
@@ -422,6 +486,17 @@ extension Panel {
         if let report = watch.audit, let checks = report.checks {
             ScrollView {
                 VStack(alignment: .leading, spacing: 11) {
+                    if !report.missingChecks.isEmpty {
+                        section("Checks that didn’t finish")
+                        ForEach(report.missingChecks, id: \.self) { item in
+                            Text(item).font(.callout).fixedSize(horizontal: false, vertical: true)
+                        }
+                        Text("A missing result alone doesn’t mean the network is compromised.")
+                            .foregroundStyle(.secondary).font(.callout)
+                        Button(watch.busy ? "Checking…" : "Retry") { watch.refresh(force: true) }
+                            .controlSize(.small).disabled(watch.busy)
+                        Divider()
+                    }
                     section("DNS comparison")
                     ForEach(checks.dns, id: \.host) { item in
                         DisclosureGroup {
@@ -508,5 +583,142 @@ private extension View {
         contentMargins(.horizontal, 16, for: .scrollContent)
             .contentMargins(.trailing, 3, for: .scrollIndicators)
             .padding(.horizontal, -16)
+    }
+}
+
+private struct HistoryEntry: View {
+    let event: Event
+    let previous: Event?
+    let current: Bool
+    let review: Bool
+    let guidance: String
+    let showChecks: () -> Void
+    @State private var expanded = false
+
+    private var status: (String, String, Color) {
+        guard let audit = event.audit else { return ("No results", "minus.circle", .secondary) }
+        if audit.anomaly { return (current ? "Avoid signing in" : audit.title, "exclamationmark.triangle.fill", .red) }
+        if audit.checks?.differs == true { return ("DNS answers disagree", "exclamationmark.triangle", .orange) }
+        if audit.incomplete { return ("Couldn’t verify", "questionmark.circle.fill", .orange) }
+        if review { return ("Review changes", "exclamationmark.circle.fill", .orange) }
+        if audit.checks == nil { return ("DNS probes passed", "checkmark.circle", .secondary) }
+        return ("Checks passed", "checkmark.circle.fill", .mint)
+    }
+
+    var body: some View {
+        let (title, symbol, tint) = status
+        let date = current ? event.audit?.date ?? event.time : event.time
+        let changes = event.transitions(from: previous)
+        VStack(alignment: .leading, spacing: 6) {
+            Button { expanded.toggle() } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: symbol).foregroundStyle(tint)
+                    Text(title).font(.headline)
+                    Spacer(minLength: 3)
+                    Text(date.formatted(date: Calendar.current.isDateInToday(date) ? .omitted : .abbreviated, time: .shortened))
+                        .monospacedDigit().foregroundStyle(.secondary).font(.caption)
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption).foregroundStyle(.secondary)
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain)
+            if current {
+                Text(review ? guidance : "No issues found in the latest checks.")
+                    .font(.callout).fixedSize(horizontal: false, vertical: true)
+            }
+            ForEach(changes.prefix(expanded ? changes.count : 2), id: \.self) { change in
+                Text(change).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if changes.isEmpty && !current {
+                Text(event.reading.name + (previous == nil ? " · Earliest record" : ""))
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            if !expanded && changes.count > 2 {
+                Button("Show \(changes.count - 2) more") { expanded = true }.buttonStyle(.link).font(.callout)
+            }
+            if current && review {
+                Button("View checks", action: showChecks).controlSize(.small)
+            }
+            if expanded {
+                Divider()
+                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
+                    detail("Network", event.reading.name)
+                    detail("Router", event.reading.router)
+                    detail("DHCP", event.reading.offered.joined(separator: ", "))
+                    detail("macOS DNS", event.reading.system.joined(separator: ", "))
+                    if let audit = event.audit {
+                        if let ip = audit.upstream { detail("Upstream",ip + "\n" + (audit.labels[ip] ?? "Unknown provider")) }
+                        forChecks(audit)
+                    }
+                }.font(.callout).textSelection(.enabled)
+            }
+        }
+        .padding(current ? 12 : 2)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(tint.opacity(current ? 0.08 : 0), in: RoundedRectangle(cornerRadius: 11))
+        .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(tint.opacity(current ? 0.32 : 0)))
+    }
+
+    @ViewBuilder private func forChecks(_ audit: Audit) -> some View {
+        detail(".invalid",audit.invalid)
+        detail("ipv4only.arpa",audit.fixed)
+        if let checks = audit.checks {
+            ForEach(checks.dns, id: \.host) { item in detail(item.host,item.result.rawValue) }
+            ForEach(checks.tls, id: \.host) { cert in
+                detail(cert.host, cert.accepted.map { $0 ? "Accepted" : "Rejected" } ?? "Unavailable")
+            }
+        }
+    }
+
+    private func detail(_ name: String, _ value: String) -> some View {
+        GridRow {
+            Text(name).foregroundStyle(.secondary)
+            Text(value.isEmpty ? "Unavailable" : value).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+private struct SectionPicker: View {
+    @Binding var selection: Int
+    let titles: [String]
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var slider
+    @State private var hovered: Int?
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(titles.indices, id: \.self) { i in
+                Button { selection = i } label: {
+                    Text(titles[i])
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.white.opacity(selection == i || hovered == i ? 1 : 0.67))
+                        .frame(maxWidth: .infinity).frame(height: 29)
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selection == i ? .isSelected : [])
+                .onHover { inside in
+                    if inside { hovered = i } else if hovered == i { hovered = nil }
+                }
+                .background {
+                    if selection == i {
+                        thumb.matchedGeometryEffect(id: "selection", in: slider)
+                    } else if hovered == i {
+                        Capsule().fill(.white.opacity(0.055))
+                    }
+                }
+            }
+        }
+        .padding(3)
+        .background(.black.opacity(0.23), in: Capsule())
+        .overlay(Capsule().strokeBorder(.white.opacity(0.055)))
+        .animation(reduceMotion ? nil : .snappy(duration: 0.23), value: selection)
+    }
+
+    @ViewBuilder private var thumb: some View {
+        if #available(macOS 26, *) {
+            Capsule().fill(.white.opacity(0.10))
+                .glassEffect(.regular.interactive(), in: Capsule())
+        } else {
+            Capsule().fill(.white.opacity(0.14))
+        }
     }
 }
