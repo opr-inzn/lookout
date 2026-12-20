@@ -1,48 +1,162 @@
 import Foundation
 @main struct Tests {
     static func main() async {
-        let r = Reading.parse("domain_name_server (ip_mult): {203.0.113.5, 203.0.113.6}\nrouter (ip_mult): {192.168.1.1}", "  nameserver[0] : 203.0.113.5\n  nameserver[1] : 203.0.113.6\n  nameserver[0] : 203.0.113.5\n  nameserver[0] : fe80::1%en0")
+        // Reading.parse: DHCP braces, non-brace format, fallback router, scoped/unreachable filtering
+        let r = Reading.parse(
+            "domain_name_server (ip_mult): {203.0.113.5, 203.0.113.6}\nrouter (ip_mult): {192.168.1.1}",
+            "  nameserver[0] : 203.0.113.5\n  nameserver[1] : 203.0.113.6\n  nameserver[0] : 203.0.113.5\n  nameserver[0] : fe80::1%en0"
+        )
         precondition(r.external && r.offered.count == 2 && r.system.count == 3 && r.router == "192.168.1.1")
+        let nonBrace = Reading.parse("router (ip): 10.0.0.1\ndomain_name_server (ip): 10.0.0.1", "")
+        precondition(nonBrace.router == "10.0.0.1" && nonBrace.offered == ["10.0.0.1"])
+        let malformedPacket = Reading.parse("router (ip): not-an-ip", "", "Ethernet", "en5", fallbackRouter: "192.168.50.1")
+        precondition(malformedPacket.router == "192.168.50.1")
+        let scopedDNS = """
+        DNS configuration
+
+        resolver #1
+          nameserver[0] : 192.168.1.1
+          reach    : 0x00020002 (Reachable,Directly Reachable Address)
+
+        resolver #2
+          nameserver[0] : 10.99.0.1
+          reach    : 0x00000000 (Not Reachable)
+
+        DNS configuration (for scoped queries)
+
+        resolver #1
+          nameserver[0] : 10.88.0.1
+          reach    : 0x00020002 (Reachable)
+        """
+        let filtered = Reading.parse("", scopedDNS)
+        precondition(filtered.system == ["192.168.1.1"])
+
+        // IP classification & canonicalization
         precondition(local("fe80::1%en0") && local("172.31.0.1") && !local("172.32.0.1") && !local("2606:4700:4700::1111"))
         precondition(Reading.parse("", "").all.isEmpty)
         precondition(!publicIP("100.64.1.1") && !publicIP("192.168.1.1") && publicIP("8.8.8.8"))
+        precondition(canonicalIP("2606:4700:4700:0:0:0:0:1111") == "2606:4700:4700::1111")
+
+        // Audit.assess & comment line filtering
         let bogus = "x. 60 IN A 1.2.3.4"
-        precondition(Audit.assess(bogus,negative:true) == "Unexpected answer")
-        precondition(Audit.assess(bogus,negative:false) == "Unexpected answer")
-        precondition(Audit.assess("",negative:true) == "Inconclusive")
-        let fixed = ["1.0.0.1","1.1.1.1"]
+        precondition(Audit.assess(bogus, negative: true) == "Unexpected answer")
+        precondition(Audit.assess(bogus, negative: false) == "Unexpected answer")
+        precondition(Audit.assess("", negative: true) == "Inconclusive")
+        let commentTrick = "; fake 60 IN A 1.2.3.4\n;; ->>HEADER<<- opcode: QUERY, status: NXDOMAIN, id: 1"
+        precondition(Audit.assess(commentTrick, negative: true) == "NXDOMAIN")
+
+        // Audit.parseUpstream TXT parsing
+        precondition(Audit.parseUpstream("whoami.ds.akahelp.net.\t20\tIN\tTXT\t\"ns\" \"2620:fe:0::\"") == "2620:fe::")
+        precondition(Audit.parseUpstream("whoami.ds.akahelp.net.\t20\tIN\tTXT\t\"ns\" \"8.8.8.8\"") == "8.8.8.8")
+        precondition(Audit.parseUpstream("whoami.ds.akahelp.net.\t20\tIN\tTXT\t\"ns\" \"192.168.1.1\"") == nil)
+        precondition(Audit.parseUpstream("; comment \"ns\" \"8.8.8.8\"") == nil)
+        precondition(Audit.parseUpstream("whoami.ds.akahelp.net.\t20\tIN\tTXT\t\"other\" \"ns\" \"8.8.8.8\"") == nil)
+
+        // Directory.formatLabel empty org fallback
+        precondition(Directory.formatLabel(country: "Germany", org: "", isp: "Example ISP") == "Germany · Example ISP")
+        precondition(Directory.formatLabel(country: "Germany", org: "   ", isp: "") == "Germany · Unknown network")
+        precondition(Directory.formatLabel(country: "", org: "Org", isp: "ISP") == nil)
+
+        // MachineState helpers: multi-line arp, proxy detection, nil<->value changes
+        let multiArp = """
+        ? (192.168.1.1) at aa:bb:cc:dd:ee:01 on en5 ifscope [ethernet]
+        ? (192.168.1.1) at aa:bb:cc:dd:ee:02 on en0 ifscope [ethernet]
+        """
+        precondition(MachineState.gatewayMAC(from: multiArp, device: "en0") == "aa:bb:cc:dd:ee:02")
+        precondition(MachineState.gatewayMAC(from: "? (192.168.1.1) at (incomplete) on en0 ifscope [ethernet]", device: "en0") == nil)
+        precondition(MachineState.hasEnabledProxy("<dictionary> {\n  HTTPEnable : 1\n}"))
+        precondition(MachineState.hasEnabledProxy("<dictionary> {\n  ProxyAutoDiscoveryEnable : 1\n}"))
+        precondition(!MachineState.hasEnabledProxy("<dictionary> {\n  FTPPassive : 1\n  ExcludeSimpleHostnames : 1\n}"))
+
+        let partial = MachineState(fingerprints: ["User trust": "a"], connection: "gw1", proxyEnabled: false)
+        let full = MachineState(fingerprints: ["User trust": "a", "Proxies": "p"], connection: "gw1", proxyEnabled: true)
+        precondition(full.changes(from: partial) == ["Proxies"])
+        precondition(partial.changes(from: full) == ["Proxies"])
+
+        // Comparison: IPv4 + IPv6 AAAA parsing, IPv6 hijack detection, account.apple.com hijack detection
+        let dscacheSample = """
+        name: one.one.one.one
+        ipv6_address: 2606:4700:4700:0:0:0:0:1001
+        ipv6_address: 2606:4700:4700::1111
+
+        name: one.one.one.one
+        ip_address: 1.0.0.1
+        ip_address: 1.1.1.1
+        ip_address: 1.1.1.1
+        """
+        precondition(Comparison.parseSystem(dscacheSample) == ["1.0.0.1", "1.1.1.1", "2606:4700:4700::1001", "2606:4700:4700::1111"])
+
+        let fixed = ["1.0.0.1", "1.1.1.1", "2606:4700:4700::1001", "2606:4700:4700::1111"]
         func probe(_ local: [String], _ host: String = "one.one.one.one") -> Comparison {
             Comparison(host: host, system: local, google: fixed, cloudflare: fixed)
         }
-        precondition(probe(fixed.reversed()).result == .match)
+        precondition(probe(["1.1.1.1", "1.0.0.1"]).result == .match)
+        precondition(probe(["2606:4700:4700:0:0:0:0:1111"]).result == .match)
+        precondition(probe(["1.0.0.1", "1.1.1.1", "2600::1"]).result == .different)
         precondition(probe(["192.168.10.1"]).result == .unexpected)
         precondition(probe([]).result == .unknown)
         precondition(probe(["8.8.8.8"]).result == .different)
-        precondition(probe(["17.1.1.2"],"account.apple.com").result == .variable)
-        let baseline = Dictionary(uniqueKeysWithValues: MachineState.categories.map { ($0,"base") })
-        func report(_ fingerprint: String, _ trusted: Bool?, _ key: String, _ gateway: String) -> Audit {
+        precondition(probe(["17.1.1.2"], "account.apple.com").result == .variable)
+        precondition(probe(["45.33.32.156"], "account.apple.com").result == .different)
+        let appleSplit = Comparison(host: "account.apple.com", system: ["17.171.11.100"], google: ["17.171.11.100"], cloudflare: ["17.32.213.100"])
+        precondition(appleSplit.result == .match)
+
+        // Audit.changes: settings, gateway appearing/disappearing, host-matched TLS/DNS, upstream fallback
+        let baseline = Dictionary(uniqueKeysWithValues: MachineState.categories.map { ($0, "base") })
+        func report(_ fingerprint: String, _ trusted: Bool?, _ key: String, _ gateway: String?, upstream: String? = nil, labels: [String: String] = [:]) -> Audit {
             var values = baseline
             values["User trust"] = fingerprint
             let machine = MachineState(fingerprints: values, connection: gateway, proxyEnabled: false)
             let cert = Certificate(host: "github.com", accepted: trusted, anchor: key, name: "Fixture")
             let checks = Checks(dns: [probe(fixed)], tls: [cert], machine: machine)
-            return Audit(date: Date(), upstream: nil, labels: [:], invalid: "NXDOMAIN", fixed: "Expected addresses", checks: checks)
+            return Audit(date: Date(), upstream: upstream, labels: labels, invalid: "NXDOMAIN", fixed: "Expected addresses", checks: checks)
         }
-        let prior = report("base",true,"A","first")
-        let current = report("changed",false,"B","second")
+        let prior = report("base", true, "A", "first")
+        let current = report("changed", false, "B", "second")
         precondition(current.anomaly && !prior.anomaly && !prior.incomplete)
-        precondition(current.changes(from:prior) == ["User trust","Network identity","github.com trust anchor","HTTPS validation"])
-        precondition(report("base",nil,"A","first").incomplete)
-        precondition(prior.changes(from:prior).isEmpty)
+        precondition(current.changes(from: prior) == ["User trust", "Network identity", "github.com trust anchor", "HTTPS validation"])
+        precondition(report("base", nil, "A", "first").incomplete)
+        precondition(prior.changes(from: prior).isEmpty)
+
+        // Gateway disappearing and upstream IP changing without ipwho.is labels
+        let lostGateway = report("base", true, "A", nil, upstream: "9.9.9.9")
+        let withUpstream = report("base", true, "A", "first", upstream: "8.8.8.8")
+        precondition(lostGateway.changes(from: withUpstream) == ["Network identity", "Upstream resolver"])
+
+        // WatchState: banner icon consistency, incomplete Mark reviewed suppression, checked==nil guard
+        let cleanReading = Reading(name: "Wi-Fi", device: "en0", router: "192.168.1.1", offered: ["192.168.1.1"], system: ["192.168.1.1"])
+        let otherReading = Reading(name: "Wi-Fi", device: "en0", router: "10.0.0.1", offered: ["10.0.0.1"], system: ["10.0.0.1"])
+        let t1 = Date(timeIntervalSince1970: 1000)
+        let t2 = Date(timeIntervalSince1970: 2000)
+        let refEvent = Event(time: t1, reading: cleanReading, audit: prior, changes: nil)
+        let cafeEvent = Event(time: t2, reading: otherReading, audit: prior, changes: ["Wi-Fi or DNS settings"])
+
+        let unreviewedDiff = WatchState(history: [cafeEvent, refEvent], reference: refEvent, reviewed: t1, checked: t2)
+        precondition(unreviewedDiff.needsReview && unreviewedDiff.warning && unreviewedDiff.showsWarningIcon && unreviewedDiff.canAcknowledge)
+
+        let reviewedDiff = WatchState(history: [cafeEvent, refEvent], reference: refEvent, reviewed: t2, checked: t2)
+        precondition(!reviewedDiff.needsReview && !reviewedDiff.warning && !reviewedDiff.differences.isEmpty)
+        precondition(reviewedDiff.headline == "Different from reference" && reviewedDiff.showsWarningIcon && !reviewedDiff.canAcknowledge)
+
+        let incompleteEvent = Event(time: t2, reading: otherReading, audit: report("base", nil, "A", "first"), changes: nil)
+        let incompleteState = WatchState(history: [incompleteEvent, refEvent], reference: refEvent, reviewed: t1, checked: t2)
+        precondition(incompleteState.needsReview && incompleteState.warning && !incompleteState.canAcknowledge)
+
+        let loadingState = WatchState(history: [refEvent], reference: refEvent, reviewed: t1, checked: nil)
+        precondition(loadingState.differences.isEmpty && !loadingState.needsReview)
+
+        // Legacy Codable backward compatibility
         let legacy = Audit(date: Date(), upstream: nil, labels: [:], invalid: "NXDOMAIN", fixed: "Expected addresses")
         let restored = try! JSONDecoder().decode(Audit.self, from: JSONEncoder().encode(legacy))
         precondition(restored.checks == nil)
+
         print("Offline tests passed")
         guard CommandLine.arguments.contains("--live") else { return }
-        let live = Reading.scan().0
-        let report = await Audit.run(live)
-        print(report.title, report.checks?.dns.map { $0.result.rawValue } ?? [])
-        print("Settings drift:", report.checks?.machine.changes(from: MachineState.capture(live)) ?? [])
-        print("Passed. Live:",live.title,live.offered,live.system)
+        let live = await Reading.scan().0
+        let liveReport = await Audit.run(live)
+        print(liveReport.title, liveReport.checks?.dns.map { $0.result.rawValue } ?? [])
+        let secondCapture = await MachineState.capture(live)
+        print("Settings drift:", liveReport.checks?.machine.changes(from: secondCapture) ?? [])
+        print("Passed. Live:", live.title, live.offered, live.system)
     }
 }
