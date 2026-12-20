@@ -70,6 +70,7 @@ import Network
         debounceTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled, let self else { return }
+            self.debounceTask = nil
             self.refreshTask?.cancel()
             self.refreshTask = nil
             self.scanning = false
@@ -79,8 +80,15 @@ import Network
         }
     }
     func refresh(force: Bool = false) {
+        if force {
+            debounceTask?.cancel()
+            debounceTask = nil
+        }
         guard !scanning else {
-            if force && !busy { retryRequested = true }
+            if force && !busy {
+                retryRequested = true
+                busy = true
+            }
             return
         }
         scanning = true
@@ -107,6 +115,8 @@ import Network
                         pathRetries += 1
                         checked = nil
                         schedulePathRefresh(delay: .seconds(pathRetries), resetRetries: false)
+                    } else {
+                        pathRetries = 0
                     }
                     return
                 }
@@ -135,7 +145,11 @@ import Network
         history = Array(history.prefix(1))
         save()
     }
-    func save() { UserDefaults.standard.set(try? JSONEncoder().encode(history), forKey: "events") }
+    func save() {
+        if let encoded = try? JSONEncoder().encode(history) {
+            UserDefaults.standard.set(encoded, forKey: "events")
+        }
+    }
     func acknowledge() {
         reviewed = history.first?.time
         UserDefaults.standard.set(reviewed, forKey: "review")
@@ -148,8 +162,11 @@ import Network
 }
 
 private final class MenuPanel: NSPanel {
+    var onCancel: (() -> Void)?
     override var canBecomeKey: Bool { true }
-    override func cancelOperation(_ sender: Any?) { orderOut(nil) }
+    override func cancelOperation(_ sender: Any?) {
+        if let onCancel { onCancel() } else { orderOut(nil) }
+    }
 }
 
 @MainActor final class StatusController: NSObject, NSApplicationDelegate, NSWindowDelegate {
@@ -163,7 +180,7 @@ private final class MenuPanel: NSPanel {
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
         override func draw(_ dirtyRect: NSRect) {
             NSColor.labelColor.withAlphaComponent(0.16).setFill()
-            bounds.fill()
+            NSBezierPath(roundedRect: bounds, xRadius: bounds.height / 2, yRadius: bounds.height / 2).fill()
         }
     }
     private let selection = SelectionBackground()
@@ -179,9 +196,6 @@ private final class MenuPanel: NSPanel {
         // rounded background visible for the full lifetime of the popover.
         selection.frame = button.bounds.insetBy(dx: 0, dy: 0.5)
         selection.autoresizingMask = [.width, .height]
-        selection.wantsLayer = true
-        selection.layer?.cornerRadius = selection.bounds.height / 2
-        selection.layer?.masksToBounds = true
         selection.isHidden = true
         selection.setAccessibilityElement(false)
         button.addSubview(selection)
@@ -202,6 +216,7 @@ private final class MenuPanel: NSPanel {
         panel.animationBehavior = .none
         panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .transient]
         panel.delegate = self
+        panel.onCancel = { [weak self] in self?.dismiss() }
         let content = Panel(watch: watch)
             .fixedSize(horizontal: false, vertical: true)
             .clipShape(RoundedRectangle(cornerRadius: 18))
@@ -223,9 +238,11 @@ private final class MenuPanel: NSPanel {
         guard let button = item?.button, let window = button.window, let screen = window.screen else { return }
         let anchor = window.convertToScreen(button.convert(button.bounds, to: nil))
         let width = ceil(contentSize.width), height = ceil(contentSize.height)
-        let x = min(max(anchor.midX - width / 2, screen.frame.minX + 6), screen.frame.maxX - width - 6)
-        let top = min(anchor.minY, screen.visibleFrame.maxY) - 1
-        panel.setFrame(NSRect(x: round(x), y: floor(top) - height, width: width, height: height),
+        let visible = screen.visibleFrame
+        let x = min(max(anchor.midX - width / 2, visible.minX + 6), visible.maxX - width - 6)
+        let top = min(anchor.minY, visible.maxY) - 1
+        let y = max(visible.minY + 6, floor(top) - height)
+        panel.setFrame(NSRect(x: round(x), y: y, width: width, height: height),
                        display: true, animate: false)
         panel.invalidateShadow()
     }
@@ -238,14 +255,19 @@ private final class MenuPanel: NSPanel {
 
     @objc private func toggle() {
         if panel.isVisible {
-            dismiss()
+            if panel.attachedSheet != nil {
+                panel.makeKeyAndOrderFront(nil)
+            } else {
+                dismiss()
+            }
             return
         }
         positionPanel()
         selection.isHidden = false
         panel.makeKeyAndOrderFront(nil)
         outsideClick = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in
-            self?.dismiss()
+            guard let self, self.panel.attachedSheet == nil else { return }
+            self.dismiss()
         }
         Task { @MainActor in
             let status = await Task.detached { SMAppService.mainApp.status }.value
@@ -328,19 +350,21 @@ struct Panel: View {
                 .onChange(of: tab) { scrollOffset = 0 }
                 Divider()
             }
+            let checking = watch.busy || watch.checked == nil
             HStack {
                 Button {
-                    guard !watch.busy else { return }
+                    guard !checking else { return }
                     watch.refresh(force: true)
                     copied = ""
                 } label: {
                     Image(systemName: "arrow.clockwise")
-                        .symbolEffect(.rotate.clockwise, options: .repeat(.continuous), isActive: watch.busy)
+                        .symbolEffect(.rotate.clockwise, options: .repeat(.continuous), isActive: checking)
                         .offset(y: -1)
                 }
-                .allowsHitTesting(!watch.busy)
+                .allowsHitTesting(!checking)
+                .keyboardShortcut("r")
                 .help("Refresh DNS checks").accessibilityLabel("Refresh DNS checks")
-                if watch.busy { Text("Checking…").foregroundStyle(.secondary) } else if let date = watch.audit?.date { Text(date,style: .time).foregroundStyle(.secondary).monospacedDigit() }
+                if checking { Text("Checking…").foregroundStyle(.secondary) } else if let date = watch.audit?.date { Text(date,style: .time).foregroundStyle(.secondary).monospacedDigit() }
                 Spacer()
                 Toggle(isOn: Binding(get: { watch.login == .enabled }, set: { watch.setLogin($0) })) {
                     Text("Open at Login").font(.subheadline)
@@ -455,6 +479,7 @@ struct Panel: View {
                 HistoryEntry(event: event, previous: previous,
                              current: index == 0,
                              review: index == 0 && watch.showsWarningIcon,
+                             needsReview: index == 0 && watch.needsReview,
                              guidance: watch.message,
                              showChecks: { tab = 1 })
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
@@ -478,7 +503,9 @@ struct Panel: View {
             }
             Spacer(minLength: 0)
             if let ip = address {
-                if publicIP(ip), let url = URL(string: "https://stat.ripe.net/app/launchpad/" + ip) {
+                if publicIP(ip),
+                   let encoded = ip.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+                   let url = URL(string: "https://stat.ripe.net/app/launchpad/" + encoded) {
                     Link(destination: url) { Image(systemName: "arrow.up.right").foregroundStyle(violet).frame(width: 22, height: 26) }
                         .help("Look up this IP at RIPEstat").accessibilityLabel("Look up address")
                 }
@@ -538,7 +565,7 @@ extension Panel {
                             Text(item.host)
                             Spacer()
                             Text(item.result.rawValue)
-                                .foregroundStyle(item.result == .unexpected || item.result == .different ? Color.orange : .secondary)
+                                .foregroundStyle(item.result == .unexpected ? Color.red : item.result == .different ? Color.orange : .secondary)
                         }
                     }
                 }
@@ -548,11 +575,18 @@ extension Panel {
                 section("HTTPS certificates")
                 ForEach(checks.tls, id: \.host) { cert in
                     DisclosureGroup {
-                        row("Trust anchor", cert.name ?? "")
-                        Text(cert.anchor ?? "Unavailable").font(.system(.caption,design:.monospaced))
-                            .textSelection(.enabled).foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 6) {
+                            row("Trust anchor", cert.name ?? "")
+                            Text(cert.anchor ?? "Unavailable").font(.system(.caption,design:.monospaced))
+                                .textSelection(.enabled).foregroundStyle(.secondary)
+                        }.font(.callout).padding(.top, 6)
                     } label: {
-                        row(cert.host, cert.accepted.map { $0 ? "Accepted" : "Rejected" } ?? "")
+                        HStack {
+                            Text(cert.host)
+                            Spacer()
+                            Text(cert.accepted.map { $0 ? "Accepted" : "Rejected" } ?? "Unavailable")
+                                .foregroundStyle(cert.accepted == false ? Color.red : .secondary)
+                        }
                     }
                 }
                 Divider()
@@ -581,7 +615,7 @@ extension Panel {
                 }.controlSize(.small)
                 Divider()
                 section("Mac settings")
-                let previous = watch.reference ?? watch.history.dropFirst().first
+                let previous = (watch.reference?.audit?.checks != nil ? watch.reference : nil) ?? watch.history.dropFirst().first
                 let state = checks.machine
                 row("Gateway ID",state.connection.map { String($0.prefix(10)) } ?? "")
                 forSettings(state, previous?.audit?.checks?.machine)
@@ -616,6 +650,7 @@ private struct HistoryEntry: View {
     let previous: Event?
     let current: Bool
     let review: Bool
+    let needsReview: Bool
     let guidance: String
     let showChecks: () -> Void
     @State private var expanded = false
@@ -625,7 +660,7 @@ private struct HistoryEntry: View {
         if audit.anomaly { return (current ? "Avoid signing in" : audit.title, "exclamationmark.triangle.fill", .red) }
         if audit.checks?.differs == true { return ("DNS answers disagree", "exclamationmark.triangle", .orange) }
         if audit.incomplete { return ("Couldn’t verify", "questionmark.circle.fill", .orange) }
-        if review { return ("Review changes", "exclamationmark.circle.fill", .orange) }
+        if review { return (needsReview ? "Review changes" : "Different from reference", "exclamationmark.circle.fill", .orange) }
         if audit.checks == nil { return ("DNS probes passed", "checkmark.circle", .secondary) }
         return ("Checks passed", "checkmark.circle.fill", .mint)
     }
@@ -646,14 +681,15 @@ private struct HistoryEntry: View {
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain)
             if current {
-                Text(review ? guidance : "No issues found in the latest checks.")
+                Text(review ? guidance : event.audit == nil ? "Run a check to verify this connection." : "No issues found in the latest checks.")
                     .font(.callout).fixedSize(horizontal: false, vertical: true)
             }
             ForEach(changes.prefix(expanded ? changes.count : 2), id: \.self) { change in
                 Text(change).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if changes.isEmpty && !current {
-                Text(event.reading.name + (previous == nil ? " · Earliest record" : ""))
+                let name = event.reading.name.isEmpty ? "Network" : event.reading.name
+                Text(name + (previous == nil ? " · Earliest record" : ""))
                     .font(.callout).foregroundStyle(.secondary)
             }
             if !expanded && changes.count > 2 {

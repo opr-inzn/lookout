@@ -13,14 +13,17 @@ struct MachineState: Codable, Equatable {
     static let categories = ["User trust", "Admin trust", "Proxies", "User profiles", "Enrollment"]
 
     static func hasEnabledProxy(_ proxies: String) -> Bool {
-        proxies.split(separator: "\n").contains { $0.contains("Enable : 1") }
+        proxies.split(separator: "\n").contains { line in
+            let parts = line.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
+            return parts.count == 2 && parts[0].hasSuffix("Enable") && parts[1] == "1"
+        }
     }
 
     static func gatewayMAC(from arpOutput: String, device: String) -> String? {
         guard !device.isEmpty else { return nil }
         for line in arpOutput.split(separator: "\n") {
             let parts = line.split(whereSeparator: \.isWhitespace)
-            if parts.count > 5, parts[3].contains(":"), parts[5] == Substring(device) {
+            if parts.count > 5, parts[2] == "at", parts[3].contains(":"), parts[4] == "on", parts[5] == Substring(device) {
                 return String(parts[3])
             }
         }
@@ -198,6 +201,7 @@ struct Certificate: Codable, Equatable {
     let accepted: Bool?
     let anchor: String?
     let name: String?
+    var incomplete: Bool { accepted == nil || (accepted == true && anchor == nil) }
 
     static func check(_ host: String) async -> Self {
         var components = URLComponents()
@@ -226,7 +230,7 @@ struct Checks: Codable, Equatable {
     var unexpected: Bool { dns.contains { $0.result == .unexpected } }
     var differs: Bool { dns.contains { $0.result == .different } }
     var incomplete: Bool {
-        dns.contains { $0.result == .unknown } || tls.contains { $0.accepted == nil || $0.anchor == nil }
+        dns.contains { $0.result == .unknown } || tls.contains(where: \.incomplete)
             || machine.fingerprints.count != MachineState.categories.count
     }
 

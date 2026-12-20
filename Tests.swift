@@ -64,9 +64,10 @@ import Foundation
         """
         precondition(MachineState.gatewayMAC(from: multiArp, device: "en0") == "aa:bb:cc:dd:ee:02")
         precondition(MachineState.gatewayMAC(from: "? (192.168.1.1) at (incomplete) on en0 ifscope [ethernet]", device: "en0") == nil)
+        precondition(MachineState.gatewayMAC(from: "noise (192.168.1.1) xx aa:bb:cc:dd:ee:02 yy en0", device: "en0") == nil)
         precondition(MachineState.hasEnabledProxy("<dictionary> {\n  HTTPEnable : 1\n}"))
         precondition(MachineState.hasEnabledProxy("<dictionary> {\n  ProxyAutoDiscoveryEnable : 1\n}"))
-        precondition(!MachineState.hasEnabledProxy("<dictionary> {\n  FTPPassive : 1\n  ExcludeSimpleHostnames : 1\n}"))
+        precondition(!MachineState.hasEnabledProxy("<dictionary> {\n  FTPPassive : 1\n  ExcludeSimpleHostnames : 1\n  ExceptionsList : Enable : 1\n}"))
 
         let partial = MachineState(fingerprints: ["User trust": "a"], connection: "gw1", proxyEnabled: false)
         let full = MachineState(fingerprints: ["User trust": "a", "Proxies": "p"], connection: "gw1", proxyEnabled: true)
@@ -167,7 +168,48 @@ import Foundation
         let recovered = WatchState(history: [recovery, failed], reference: nil, reviewed: nil, checked: t2)
         precondition(recovered.recovered && !recovered.warning)
         let danger = Event(time: t1, reading: cleanReading, audit: rejected)
-        precondition(!WatchState(history: [recovery, danger], reference: nil, reviewed: nil, checked: t2).recovered)
+        let afterDanger = WatchState(history: [recovery, danger], reference: nil, reviewed: nil, checked: t2)
+        precondition(!afterDanger.recovered && afterDanger.headline == "Checks now pass" && afterDanger.message.contains("History"))
+
+        // Rejected cert without anchor is an anomaly, not an incomplete check
+        let rejectedNoAnchor = Audit(
+            date: Date(), upstream: nil, labels: [:], invalid: "NXDOMAIN", fixed: "Expected addresses",
+            checks: Checks(dns: [probe(fixed)], tls: [Certificate(host: "github.com", accepted: false, anchor: nil, name: nil)], machine: prior.checks!.machine)
+        )
+        precondition(rejectedNoAnchor.anomaly && !rejectedNoAnchor.incomplete && rejectedNoAnchor.missingChecks.isEmpty)
+        let acceptedNoAnchor = Audit(
+            date: Date(), upstream: nil, labels: [:], invalid: "NXDOMAIN", fixed: "Expected addresses",
+            checks: Checks(dns: [probe(fixed)], tls: [Certificate(host: "github.com", accepted: true, anchor: nil, name: nil)], machine: prior.checks!.machine)
+        )
+        precondition(!acceptedNoAnchor.anomaly && acceptedNoAnchor.incomplete && acceptedNoAnchor.missingChecks == ["Certificate for github.com"])
+
+        // Consistent headline/message priority (proxy + upstream change, multiple trust anchors)
+        let proxyMachine = MachineState(fingerprints: baseline, connection: "first", proxyEnabled: true)
+        let proxyAudit = Audit(
+            date: Date(), upstream: "8.8.8.8", labels: ["8.8.8.8": "United States · Google LLC"],
+            invalid: "NXDOMAIN", fixed: "Expected addresses",
+            checks: Checks(dns: [probe(fixed)], tls: [Certificate(host: "github.com", accepted: true, anchor: "A", name: "Fixture")], machine: proxyMachine)
+        )
+        let proxyEvent = Event(time: t2, reading: cleanReading, audit: proxyAudit, changes: ["Upstream provider or country"])
+        let proxyState = WatchState(history: [proxyEvent, refEvent], reference: nil, reviewed: t1, checked: t2)
+        precondition(proxyState.headline == "A proxy is enabled" && proxyState.message.contains("proxy"))
+
+        let twoAnchorsEvent = Event(time: t2, reading: cleanReading, audit: prior, changes: ["account.apple.com trust anchor", "github.com trust anchor"])
+        let twoAnchorsState = WatchState(history: [twoAnchorsEvent, refEvent], reference: nil, reviewed: t1, checked: t2)
+        precondition(twoAnchorsState.headline == "Certificate authority changed")
+        precondition(twoAnchorsState.message.contains("account.apple.com and github.com"))
+
+        // Transitions format empty reading fields as Unavailable and report interface changes
+        let emptyReading = Reading(name: "Wi-Fi", device: "en5", router: "", offered: [], system: ["192.168.1.1"])
+        let switchedEvent = Event(time: t2, reading: emptyReading, audit: prior, changes: ["Wi-Fi or DNS settings"])
+        let switchedLines = switchedEvent.transitions(from: refEvent)
+        precondition(switchedLines.contains("Interface · en0 → en5"))
+        precondition(switchedLines.contains("Router · 192.168.1.1 → Unavailable"))
+        precondition(switchedLines.contains("DHCP · 192.168.1.1 → Unavailable"))
+
+        // Legacy reference without checks is ignored by WatchState.differences
+        let legacyRef = Event(time: t1, reading: otherReading, audit: Audit(date: t1, upstream: nil, labels: [:], invalid: "NXDOMAIN", fixed: "Expected addresses"), changes: nil)
+        precondition(WatchState(history: [refEvent], reference: legacyRef, reviewed: t1, checked: t2).differences.isEmpty)
 
         let loadingState = WatchState(history: [refEvent], reference: refEvent, reviewed: t1, checked: nil)
         precondition(loadingState.differences.isEmpty && !loadingState.needsReview)

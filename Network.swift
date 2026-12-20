@@ -18,11 +18,26 @@ private final class CommandState: @unchecked Sendable {
         }
     }
 
+    func detach() {
+        lock.withLock { process = nil }
+    }
+
+    func terminateIfAborted() {
+        let proc: Process? = lock.withLock {
+            (cancelled || timedOut) ? process : nil
+        }
+        Self.terminate(proc)
+    }
+
     func abort(timeout: Bool) {
         let proc: Process? = lock.withLock {
             if timeout { timedOut = true } else { cancelled = true }
             return process
         }
+        Self.terminate(proc)
+    }
+
+    private static func terminate(_ proc: Process?) {
         guard let proc, proc.isRunning else { return }
         let pid = proc.processIdentifier
         proc.terminate()
@@ -52,14 +67,17 @@ func command(_ name: String, _ args: String...) async -> String {
                 do {
                     try p.run()
                 } catch {
+                    state.detach()
                     continuation.resume(returning: "")
                     return
                 }
+                state.terminateIfAborted()
                 let timeout = DispatchWorkItem { state.abort(timeout: true) }
                 commandQueue.asyncAfter(deadline: .now() + 10, execute: timeout)
                 let data = (try? pipe.fileHandleForReading.readToEnd()) ?? Data()
                 p.waitUntilExit()
                 timeout.cancel()
+                state.detach()
                 let ok = !state.aborted && p.terminationReason == .exit && p.terminationStatus == 0
                 let output = ok ? String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) : ""
                 continuation.resume(returning: output)
@@ -75,10 +93,10 @@ func canonicalIP(_ address: String) -> String? {
     var v4 = in_addr(), v6 = in6_addr()
     var buf = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
     if inet_pton(AF_INET, ip, &v4) == 1, inet_ntop(AF_INET, &v4, &buf, socklen_t(buf.count)) != nil {
-        return String(cString: buf)
+        return String(decoding: buf.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self)
     }
     if inet_pton(AF_INET6, ip, &v6) == 1, inet_ntop(AF_INET6, &v6, &buf, socklen_t(buf.count)) != nil {
-        return String(cString: buf)
+        return String(decoding: buf.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self)
     }
     return nil
 }

@@ -48,8 +48,11 @@ actor Directory {
                let returnedIP = info.ip, canonicalIP(returnedIP) == canonical,
                let country = info.country,
                let label = Self.formatLabel(country: country, org: info.connection?.org, isp: info.connection?.isp) {
-                if cache.count > 256 {
+                if cache.count >= 256 {
                     cache = cache.filter { $0.value.0.timeIntervalSinceNow > -86400 }
+                    if cache.count >= 256, let oldest = cache.min(by: { $0.value.0 < $1.value.0 })?.key {
+                        cache.removeValue(forKey: oldest)
+                    }
                 }
                 cache[canonical] = (Date(), label)
                 return label
@@ -83,12 +86,13 @@ struct Audit: Codable, Equatable {
         if let checks {
             for test in checks.dns where test.result == .unknown {
                 var sources = [String]()
-                if test.system.isEmpty { sources.append("macOS") }
-                if test.google.isEmpty { sources.append("Google") }
-                if test.cloudflare.isEmpty { sources.append("Cloudflare") }
-                items.append("DNS for " + test.host + " (" + sources.joined(separator: ", ") + ")")
+                if test.system.compactMap(canonicalIP).isEmpty { sources.append("macOS") }
+                if test.google.compactMap(canonicalIP).isEmpty { sources.append("Google") }
+                if test.cloudflare.compactMap(canonicalIP).isEmpty { sources.append("Cloudflare") }
+                let detail = sources.isEmpty ? "" : " (" + sources.joined(separator: ", ") + ")"
+                items.append("DNS for " + test.host + detail)
             }
-            for cert in checks.tls where cert.accepted == nil || cert.anchor == nil {
+            for cert in checks.tls where cert.incomplete {
                 items.append("Certificate for " + cert.host)
             }
             items += MachineState.categories.filter { checks.machine.fingerprints[$0] == nil }
@@ -128,7 +132,7 @@ struct Audit: Codable, Equatable {
                 if items.contains(where: MachineState.categories.contains) { groups.append("Mac settings") }
                 detail = "Unavailable · " + groups.joined(separator: ", ")
             }
-            if items.allSatisfy(MachineState.categories.contains) {
+            if !items.isEmpty && items.allSatisfy(MachineState.categories.contains) {
                 return detail + "\nRetry, then review these settings in System Settings or Keychain Access if they’re still unavailable."
             }
             return detail + "\nThis may be temporary. Retry now or use your phone’s hotspot before signing in."
@@ -156,11 +160,6 @@ struct Audit: Codable, Equatable {
             let nowTLS = Dictionary(checks.tls.map { ($0.host, $0.accepted) }, uniquingKeysWith: { _, latest in latest })
             let oldTLS = Dictionary(before.tls.map { ($0.host, $0.accepted) }, uniquingKeysWith: { _, latest in latest })
             if nowTLS != oldTLS { result.append("HTTPS validation") }
-        }
-        if let checks, let before = old.checks {
-            for key in MachineState.categories where (checks.machine.fingerprints[key] == nil) != (before.machine.fingerprints[key] == nil) {
-                if !result.contains(key) { result.append(key) }
-            }
         }
         if invalid != old.invalid || fixed != old.fixed { result.append("DNS probes") }
         if let a = upstream, let b = old.upstream, let now = labels[a], let prior = old.labels[b], now != prior {
@@ -243,7 +242,7 @@ struct WatchState {
     var current: Reading? { checked == nil ? nil : history.first?.reading }
     var audit: Audit? { history.first?.audit }
     var differences: [String] {
-        guard let reference, let prior = reference.audit, let audit, let current else { return [] }
+        guard let reference, let prior = reference.audit, prior.checks != nil, let audit, let current else { return [] }
         var changes = audit.changes(from: prior)
         if current != reference.reading { changes.insert("Wi-Fi or DNS settings", at: 0) }
         return changes
@@ -266,7 +265,7 @@ struct WatchState {
         needsReview || audit?.anomaly == true || audit?.checks?.differs == true || audit?.incomplete == true
     }
     var showsWarningIcon: Bool {
-        warning || !differences.isEmpty || audit?.incomplete == true
+        warning || !differences.isEmpty
     }
     var canAcknowledge: Bool {
         needsReview && audit != nil && audit?.explanation == nil
@@ -276,6 +275,9 @@ struct WatchState {
         if needsReview { return history.first?.changes ?? [] }
         return []
     }
+    private var checkOnlyChanges: Bool {
+        !reviewItems.isEmpty && reviewItems.allSatisfy { ["DNS comparison", "DNS probes", "HTTPS validation"].contains($0) }
+    }
     var headline: String {
         guard let audit else { return "Checking connection…" }
         if audit.explanation != nil { return audit.title }
@@ -283,15 +285,18 @@ struct WatchState {
         if !needsReview && !differences.isEmpty { return "Different from reference" }
         if needsReview {
             if reviewItems.contains(where: MachineState.categories.contains) { return "Mac security settings changed" }
-            if reviewItems.contains(where: { $0.hasSuffix("trust anchor") }) {
+            if reviewItems.contains(where: { $0.hasSuffix(" trust anchor") }) {
                 return "Certificate authority changed"
             }
-            if reviewItems == ["HTTPS validation"] { return "Certificate checks now pass" }
-            if reviewItems == ["DNS probes"] || reviewItems == ["DNS comparison"] { return "DNS checks now pass" }
-            if reviewItems.contains("Upstream provider or country") { return "DNS provider or location changed" }
-            if reviewItems.contains("Network identity") { return "Check the Wi-Fi gateway" }
+            if checkOnlyChanges {
+                if reviewItems == ["HTTPS validation"] { return "Certificate checks now pass" }
+                if !reviewItems.contains("HTTPS validation") { return "DNS checks now pass" }
+                return "Checks now pass"
+            }
             if current?.system.isEmpty == true { return "No DNS servers found" }
             if audit.checks?.machine.proxyEnabled == true { return "A proxy is enabled" }
+            if reviewItems.contains("Upstream provider or country") { return "DNS provider or location changed" }
+            if reviewItems.contains("Network identity") { return "Check the Wi-Fi gateway" }
             if reviewItems.contains("Wi-Fi or DNS settings") { return "Wi-Fi or DNS settings changed" }
             if current?.external == true { return "Check your DNS provider" }
             return "Check your DNS settings"
@@ -305,12 +310,14 @@ struct WatchState {
             if reviewItems.contains(where: MachineState.categories.contains) {
                 return reviewItems.joined(separator: ", ") + ". If you didn’t expect this, pause sign-ins and review these settings in System Settings or Keychain Access."
             }
-            if let anchor = reviewItems.first(where: { $0.hasSuffix("trust anchor") }) {
-                let host = anchor.dropLast(" trust anchor".count)
-                return "A different authority now vouches for " + host + ". Certificates can rotate. Check again on a trusted network before signing in."
+            let anchors = reviewItems.filter { $0.hasSuffix(" trust anchor") }.map { String($0.dropLast(" trust anchor".count)) }
+            if !anchors.isEmpty {
+                return "A different authority now vouches for " + anchors.joined(separator: " and ") + ". Certificates can rotate. Check again on a trusted network before signing in."
             }
-            if reviewItems == ["HTTPS validation"] || reviewItems == ["DNS probes"] || reviewItems == ["DNS comparison"] {
-                return "The latest checks passed. Compare the earlier result in History before dismissing this notice."
+            if checkOnlyChanges {
+                return needsReview
+                    ? "The latest checks passed. Compare the earlier result in History before dismissing this notice."
+                    : "The latest checks passed. Compare the results in Checks with your saved reference."
             }
             if current?.system.isEmpty == true { return "Your Mac lists no DNS servers. Reconnect to Wi-Fi and check again." }
             if audit?.checks?.machine.proxyEnabled == true {
@@ -334,8 +341,10 @@ extension Event {
         guard let previous else { return [] }
         var lines = [String]()
         func change(_ label: String, _ old: String?, _ new: String?) {
-            guard old != new else { return }
-            lines.append(label + " · " + (old ?? "Unavailable") + " → " + (new ?? "Unavailable"))
+            let a = old.flatMap { $0.isEmpty ? nil : $0 }
+            let b = new.flatMap { $0.isEmpty ? nil : $0 }
+            guard a != b else { return }
+            lines.append(label + " · " + (a ?? "Unavailable") + " → " + (b ?? "Unavailable"))
         }
         let before = previous.audit, after = audit
         if let old = before?.checks, let now = after?.checks {
@@ -368,8 +377,8 @@ extension Event {
                 return (test.host, tls(prior.accepted), tls(test.accepted))
             })
             for host in now.changedRoots(from: old) {
-                let a = old.tls.first { $0.host == host }?.name
-                let b = now.tls.first { $0.host == host }?.name
+                let a = old.tls.first { $0.host == host }?.name.flatMap { $0.isEmpty ? nil : $0 }
+                let b = now.tls.first { $0.host == host }?.name.flatMap { $0.isEmpty ? nil : $0 }
                 if a == b { lines.append(host + " · Trust anchor changed") }
                 else { change(host, a, b) }
             }
@@ -395,10 +404,11 @@ extension Event {
                 }
             }
         }
-        change("Network",previous.reading.name,reading.name)
-        change("Router",previous.reading.router,reading.router)
-        change("DHCP",previous.reading.offered.joined(separator:", "),reading.offered.joined(separator:", "))
-        change("macOS DNS",previous.reading.system.joined(separator:", "),reading.system.joined(separator:", "))
+        change("Network", previous.reading.name, reading.name)
+        change("Interface", previous.reading.device, reading.device)
+        change("Router", previous.reading.router, reading.router)
+        change("DHCP", previous.reading.offered.joined(separator: ", "), reading.offered.joined(separator: ", "))
+        change("macOS DNS", previous.reading.system.joined(separator: ", "), reading.system.joined(separator: ", "))
         return lines.isEmpty ? changes ?? [] : lines
     }
 }
