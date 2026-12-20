@@ -38,21 +38,27 @@ actor Directory {
         }
         guard let encoded = canonical.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
               let url = URL(string: "https://ipwho.is/" + encoded) else { return nil }
-        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
-        guard let (data, response) = try? await session.data(for: request),
-              (response as? HTTPURLResponse)?.statusCode == 200,
-              let info = try? JSONDecoder().decode(Info.self, from: data),
-              info.success,
-              let returnedIP = info.ip, canonicalIP(returnedIP) == canonical,
-              let country = info.country,
-              let label = Self.formatLabel(country: country, org: info.connection?.org, isp: info.connection?.isp) else {
-            return nil
+        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
+        for attempt in 0..<2 {
+            guard !Task.isCancelled else { return nil }
+            if let (data, response) = try? await session.data(for: request),
+               (response as? HTTPURLResponse)?.statusCode == 200,
+               let info = try? JSONDecoder().decode(Info.self, from: data),
+               info.success,
+               let returnedIP = info.ip, canonicalIP(returnedIP) == canonical,
+               let country = info.country,
+               let label = Self.formatLabel(country: country, org: info.connection?.org, isp: info.connection?.isp) {
+                if cache.count > 256 {
+                    cache = cache.filter { $0.value.0.timeIntervalSinceNow > -86400 }
+                }
+                cache[canonical] = (Date(), label)
+                return label
+            }
+            if attempt == 0 {
+                try? await Task.sleep(for: .milliseconds(300))
+            }
         }
-        if cache.count > 256 {
-            cache = cache.filter { $0.value.0.timeIntervalSinceNow > -86400 }
-        }
-        cache[canonical] = (Date(), label)
-        return label
+        return nil
     }
 }
 
@@ -106,14 +112,8 @@ struct Audit: Codable, Equatable {
             if nowTLS != oldTLS { result.append("HTTPS validation") }
         }
         if invalid != old.invalid || fixed != old.fixed { result.append("DNS probes") }
-        if let a = upstream, let b = old.upstream {
-            if let now = labels[a], let prior = old.labels[b] {
-                if now != prior { result.append("Upstream provider or country") }
-            } else if canonicalIP(a) != canonicalIP(b) {
-                result.append("Upstream resolver")
-            }
-        } else if upstream != old.upstream {
-            result.append("Upstream resolver")
+        if let a = upstream, let b = old.upstream, let now = labels[a], let prior = old.labels[b], now != prior {
+            result.append("Upstream provider or country")
         }
         return result
     }

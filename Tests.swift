@@ -118,10 +118,14 @@ import Foundation
         precondition(report("base", nil, "A", "first").incomplete)
         precondition(prior.changes(from: prior).isEmpty)
 
-        // Gateway disappearing and upstream IP changing without ipwho.is labels
-        let lostGateway = report("base", true, "A", nil, upstream: "9.9.9.9")
-        let withUpstream = report("base", true, "A", "first", upstream: "8.8.8.8")
-        precondition(lostGateway.changes(from: withUpstream) == ["Network identity", "Upstream resolver"])
+        // Gateway disappearing, dual-stack same ISP (no false alarm), and actual provider change
+        let lostGateway = report("base", true, "A", nil, upstream: "2620:fe::")
+        let withUpstream = report("base", true, "A", "first", upstream: "9.9.9.9", labels: ["9.9.9.9": "Exampleland · Example ISP"])
+        precondition(lostGateway.changes(from: withUpstream) == ["Network identity"])
+        let sameProviderV6 = report("base", true, "A", "first", upstream: "2620:fe::", labels: ["2620:fe::": "Exampleland · Example ISP"])
+        precondition(sameProviderV6.changes(from: withUpstream).isEmpty)
+        let diffProvider = report("base", true, "A", "first", upstream: "8.8.8.8", labels: ["8.8.8.8": "United States · Google LLC"])
+        precondition(diffProvider.changes(from: withUpstream) == ["Upstream provider or country"])
 
         // WatchState: banner icon consistency, incomplete Mark reviewed suppression, checked==nil guard
         let cleanReading = Reading(name: "Wi-Fi", device: "en0", router: "192.168.1.1", offered: ["192.168.1.1"], system: ["192.168.1.1"])
