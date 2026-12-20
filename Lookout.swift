@@ -1,3 +1,4 @@
+import ServiceManagement
 import SwiftUI
 import Network
 
@@ -22,7 +23,20 @@ struct Event: Codable {
         guard let r = current else { return false }
         return audit?.anomaly == true || reviewed != history.first?.time && (history.count > 1 || r.external || r.system.isEmpty || Set(r.system) != Set(r.offered))
     }
+    @Published var login = SMAppService.mainApp.status
+    @Published var loginError: String?
+    func setLogin(_ enabled: Bool) {
+        loginError = nil
+        do {
+            if enabled { try SMAppService.mainApp.register() }
+            else { try SMAppService.mainApp.unregister() }
+        } catch { loginError = error.localizedDescription }
+        login = SMAppService.mainApp.status
+    }
     init() {
+        if CommandLine.arguments.contains("--enable-login"), login == .notRegistered {
+            setLogin(true)
+        }
         monitor.pathUpdateHandler = { [weak self] _ in Task { @MainActor in self?.refresh() } }
         monitor.start(queue: DispatchQueue(label: "path"))
         timer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
@@ -214,10 +228,17 @@ struct Panel: View {
                 Button { watch.refresh(force:true); copied = "" } label: { Label("Refresh",systemImage: "arrow.clockwise") }.disabled(watch.busy)
                 if let date = watch.checked { Text(date,style: .time).foregroundStyle(.secondary).monospacedDigit() }
                 Spacer()
+                Toggle("Open at Login", isOn: Binding(get: { watch.login == .enabled }, set: watch.setLogin))
+                    .toggleStyle(.checkbox)
                 Button("Quit") { NSApp.terminate(nil) }.keyboardShortcut("q")
             }.controlSize(.small)
+            if watch.login == .requiresApproval {
+                Button("Allow Lookout in Login Items…") { SMAppService.openSystemSettingsLoginItems() }
+            } else if let message = watch.loginError {
+                Text(message).font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
         }.padding(16).frame(width: 386).background(Color(red: 0.12,green: 0.12,blue: 0.135)).preferredColorScheme(.dark)
-        .onAppear { watch.refresh(); copied = "" }
+        .onAppear { watch.login = SMAppService.mainApp.status; watch.refresh(); copied = "" }
     }
     func row(_ label: String,_ value: String) -> some View {
         HStack(alignment: .top) {
