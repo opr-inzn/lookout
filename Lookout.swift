@@ -210,7 +210,9 @@ struct Panel: View {
                                     if ip != r.all.last { Divider().padding(.leading, 35) }
                                 }
                             }
-                        }.frame(height: min(194, r.all.reduce(CGFloat.zero) { $0 + (publicIP($1) ? 78 : 60) }))
+                        }
+                        .gutterScroll()
+                        .frame(height: min(194, r.all.reduce(CGFloat.zero) { $0 + (publicIP($1) ? 78 : 60) }))
                     }
                     Text("Akamai samples one DNS path. IPwho.is estimates location. Passing checks can’t rule out compromise.").font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity,alignment: .leading).fixedSize(horizontal: false,vertical: true)
                 } else if tab == 1 {
@@ -231,7 +233,9 @@ struct Panel: View {
                             row("DHCP DNS",r.offered.joined(separator: "\n"))
                             row("macOS DNS",r.system.joined(separator: "\n"))
                         }.padding(4)
-                    }.frame(height: min(300, 240 + 17 * CGFloat(max(0, r.system.count - 1) + max(0, r.offered.count - 1))))
+                    }
+                    .gutterScroll()
+                    .frame(height: min(300, 240 + 17 * CGFloat(max(0, r.system.count - 1) + max(0, r.offered.count - 1))))
                 } else {
                     ScrollView {
                         historyRows
@@ -239,17 +243,18 @@ struct Panel: View {
                                 historyHeight = min(264, ceil(height))
                             }
                     }
+                    .gutterScroll()
                     .frame(height: historyHeight)
                     .scrollBounceBehavior(.basedOnSize)
                     HStack {
-                        Text("Up to 50 configurations on this Mac").foregroundStyle(.secondary)
+                        Text("Up to 50 configurations on this Mac").font(.caption).foregroundStyle(.secondary)
                         Spacer()
-                        Button("Clear…") { confirm = true }.disabled(watch.history.count < 2 || watch.busy)
+                        Button("Clear") { confirm = true }.disabled(watch.history.count < 2 || watch.busy)
                             .alert("Clear previous configurations?",isPresented: $confirm) {
                                 Button("Clear",role: .destructive) { watch.clearHistory() }
                                 Button("Cancel",role: .cancel) {}
                             }
-                    }.font(.callout)
+                    }.controlSize(.small)
                 }
             } else {
                 HStack {
@@ -259,10 +264,12 @@ struct Panel: View {
             }
             Divider()
             HStack {
-                Button { watch.refresh(force:true); copied = "" } label: { Image(systemName: "arrow.clockwise") }.disabled(watch.busy).help("Refresh DNS checks").accessibilityLabel("Refresh DNS checks")
+                Button { watch.refresh(force:true); copied = "" } label: { Image(systemName: "arrow.clockwise").offset(y: -1) }.disabled(watch.busy).help("Refresh DNS checks").accessibilityLabel("Refresh DNS checks")
                 if watch.busy { Text("Checking…").foregroundStyle(.secondary) } else if let date = watch.audit?.date { Text(date,style: .time).foregroundStyle(.secondary).monospacedDigit() }
                 Spacer()
-                Toggle("Open at Login", isOn: Binding(get: { watch.login == .enabled }, set: { watch.setLogin($0) }))
+                Toggle(isOn: Binding(get: { watch.login == .enabled }, set: { watch.setLogin($0) })) {
+                    Text("Open at Login").font(.subheadline)
+                }
                     .toggleStyle(.switch).tint(violet)
                 Button("Quit") { NSApp.terminate(nil) }.keyboardShortcut("q")
             }.controlSize(.small)
@@ -410,7 +417,9 @@ extension Panel {
                     Text("Only fingerprints are stored for trust settings, proxies, profiles and enrollment. A gateway ID can change or be imitated.")
                         .font(.callout).foregroundStyle(.secondary)
                 }.padding(.horizontal, 3).padding(.vertical, 4)
-            }.frame(height: 340)
+            }
+            .gutterScroll()
+            .frame(height: 340)
         } else {
             Text("Waiting for checks…").foregroundStyle(.secondary)
         }
@@ -423,5 +432,13 @@ extension Panel {
             let status = current == nil ? "Unavailable" : prior == nil ? "Recorded" : current == prior ? "Unchanged" : "Changed"
             row(key, (key == "Proxies" && state.proxyEnabled ? "Enabled · " : "") + status)
         }
+    }
+}
+
+private extension View {
+    func gutterScroll() -> some View {
+        contentMargins(.horizontal, 16, for: .scrollContent)
+            .contentMargins(.trailing, 3, for: .scrollIndicators)
+            .padding(.horizontal, -16)
     }
 }
