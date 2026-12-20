@@ -303,15 +303,14 @@ struct Panel: View {
                         Color.clear.frame(height: SectionPicker.height)
                         page
                     }
-                    .padding(.top, topInset - pinnedInset)
+                    .padding(.top, topInset)
                     .padding(.bottom, tab == 3 ? 11 : panelSpacing)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { [tab] height in
-                        pageHeights[tab] = ceil(height) + pinnedInset
+                        pageHeights[tab] = ceil(height)
                     }
                 }
                 .gutterScroll()
-                .frame(height: viewport - pinnedInset)
-                .padding(.top, pinnedInset)
+                .frame(height: viewport)
                 .scrollBounceBehavior(.basedOnSize)
                 .onScrollGeometryChange(for: CGFloat.self) { geometry in
                     min(tabOrigin - pinnedInset, max(0, geometry.contentOffset.y))
