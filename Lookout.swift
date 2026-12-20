@@ -1,3 +1,4 @@
+import Combine
 import ServiceManagement
 import SwiftUI
 import Network
@@ -137,14 +138,58 @@ import Network
 }
 
 @main struct Lookout: App {
-    @StateObject private var watch = Watch()
-    var body: some Scene {
-        MenuBarExtra {
-            Panel(watch: watch)
-        } label: {
-            Image(nsImage: watch.warning ? MenuIcon.warning : MenuIcon.normal)
-                .accessibilityLabel(watch.warning ? "Lookout – Review DNS" : "Lookout")
-        }.menuBarExtraStyle(.window)
+    @NSApplicationDelegateAdaptor(StatusController.self) private var status
+    var body: some Scene { Settings { EmptyView() } }
+}
+
+@MainActor final class StatusController: NSObject, NSApplicationDelegate, NSPopoverDelegate {
+    private let watch = Watch()
+    private let popover = NSPopover()
+    private var item: NSStatusItem?
+    private var observation: AnyCancellable?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        item = status
+        status.autosaveName = "Item-0"
+        guard let button = status.button else { return }
+        button.target = self
+        button.action = #selector(toggle)
+        // Show on press, like a native menu, even if the user holds the button down.
+        button.sendAction(on: [.leftMouseDown, .rightMouseDown])
+        updateIcon()
+        observation = watch.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] _ in
+            self?.updateIcon()
+        }
+
+        let host = NSHostingController(rootView: Panel(watch: watch))
+        host.sizingOptions = [.preferredContentSize]
+        popover.contentViewController = host
+        popover.behavior = .transient
+        popover.animates = false
+        popover.delegate = self
+        host.view.layoutSubtreeIfNeeded()
+    }
+
+    private func updateIcon() {
+        let warning = watch.warning
+        item?.button?.image = warning ? MenuIcon.warning : MenuIcon.normal
+        item?.button?.setAccessibilityLabel(warning ? "Lookout – Review DNS" : "Lookout")
+    }
+
+    @objc private func toggle() {
+        guard let button = item?.button else { return }
+        if popover.isShown {
+            popover.performClose(nil)
+            return
+        }
+        button.highlight(true)
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        popover.contentViewController?.view.window?.makeKey()
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        item?.button?.highlight(false)
     }
 }
 
@@ -296,7 +341,10 @@ struct Panel: View {
             }
         }.padding(16).frame(width: 394).background(Color(red: 0.12,green: 0.12,blue: 0.135)).preferredColorScheme(.dark)
         .onAppear {
-            watch.login = SMAppService.mainApp.status
+            Task { @MainActor in
+                let status = await Task.detached { SMAppService.mainApp.status }.value
+                if status != watch.login { watch.login = status }
+            }
             if watch.checked == nil { watch.refresh() }
             copied = ""
         }
