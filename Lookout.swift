@@ -270,10 +270,11 @@ struct Panel: View {
     @State private var tab = 0
     @State private var copied = ""
     private let panelSpacing: CGFloat = 13
-    @State private var historyHeight: CGFloat = 355
+    private var underlap: CGFloat { SectionPicker.height + panelSpacing }
+    @State private var historyHeight: CGFloat = 390
     @State private var firstEntryHeight: CGFloat = 0
     private var viewport: CGFloat {
-        min(historyHeight, panelSpacing + max(342, min(470, firstEntryHeight + 10)))
+        min(historyHeight, underlap + max(342, min(470, firstEntryHeight + 10)))
     }
     @State private var confirm = false
     @State private var pendingReference: Event?
@@ -290,7 +291,7 @@ struct Panel: View {
                     Text([r.name,r.device].filter { !$0.isEmpty }.joined(separator: " · ")).lineLimit(1).foregroundStyle(.secondary)
                 }
             }
-            SectionPicker(selection: $tab, titles: tabs)
+            SectionPicker(selection: $tab, titles: tabs).zIndex(1)
             if let r = watch.current {
                 if tab == 0 {
                     let accent: Color = watch.audit?.anomaly == true ? .red : watch.warning || !watch.differences.isEmpty ? .orange : watch.audit == nil ? .secondary : .mint
@@ -358,12 +359,12 @@ struct Panel: View {
                         }.padding(4)
                     }
                     .gutterScroll()
-                    .frame(height: min(300, 240 + 17 * CGFloat(max(0, r.system.count - 1) + max(0, r.offered.count - 1))))
+                    .beneathTabs(underlap, height: min(300, 240 + 17 * CGFloat(max(0, r.system.count - 1) + max(0, r.offered.count - 1))))
                 } else {
                     VStack(spacing: 0) {
                         ScrollView {
                             historyRows
-                                .padding(.top, panelSpacing)
+                                .padding(.top, underlap)
                                 .padding(.bottom, 11)
                                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
                                     historyHeight = ceil(height)
@@ -372,7 +373,8 @@ struct Panel: View {
                         .gutterScroll()
                         .frame(height: viewport)
                         .scrollBounceBehavior(.basedOnSize)
-                        .padding(.top, -panelSpacing)
+                        .contentMargins(.top, underlap, for: .scrollIndicators)
+                        .padding(.top, -underlap)
                         Divider()
                     }
                 }
@@ -562,7 +564,7 @@ extension Panel {
                 }.padding(.horizontal, 3).padding(.vertical, 4)
             }
             .gutterScroll()
-            .frame(height: 340)
+            .beneathTabs(underlap, height: 340)
         } else {
             Text("Waiting for checks…").foregroundStyle(.secondary)
         }
@@ -579,6 +581,13 @@ extension Panel {
 }
 
 private extension View {
+    func beneathTabs(_ overlap: CGFloat, height: CGFloat) -> some View {
+        contentMargins(.top, overlap, for: .scrollContent)
+            .contentMargins(.top, overlap, for: .scrollIndicators)
+            .frame(height: height + overlap)
+            .padding(.top, -overlap)
+    }
+
     func gutterScroll() -> some View {
         contentMargins(.horizontal, 16, for: .scrollContent)
             .contentMargins(.trailing, 3, for: .scrollIndicators)
@@ -677,10 +686,10 @@ private struct HistoryEntry: View {
 }
 
 private struct SectionPicker: View {
+    static let height: CGFloat = 35
     @Binding var selection: Int
     let titles: [String]
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Namespace private var slider
     @State private var hovered: Int?
 
     var body: some View {
@@ -690,7 +699,7 @@ private struct SectionPicker: View {
                     Text(titles[i])
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(.white.opacity(selection == i || hovered == i ? 1 : 0.67))
-                        .frame(maxWidth: .infinity).frame(height: 29)
+                        .frame(maxWidth: .infinity).frame(height: Self.height - 6)
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
@@ -699,26 +708,33 @@ private struct SectionPicker: View {
                     if inside { hovered = i } else if hovered == i { hovered = nil }
                 }
                 .background {
-                    if selection == i {
-                        thumb.matchedGeometryEffect(id: "selection", in: slider)
-                    } else if hovered == i {
+                    if hovered == i && selection != i {
                         Capsule().fill(.white.opacity(0.055))
                     }
                 }
             }
         }
+        // Only animate the horizontal offset. A transaction on the row also
+        // interpolates its screen position as the panel changes height.
+        .background {
+            GeometryReader { proxy in
+                let width = proxy.size.width / CGFloat(titles.count)
+                Capsule().fill(.white.opacity(0.15))
+                    .overlay(Capsule().strokeBorder(.white.opacity(0.10)))
+                    .frame(width: width, height: proxy.size.height)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.18)) { view in
+                        view.offset(x: CGFloat(selection) * width)
+                    }
+                    .allowsHitTesting(false)
+            }
+        }
         .padding(3)
-        .background(.black.opacity(0.23), in: Capsule())
-        .overlay(Capsule().strokeBorder(.white.opacity(0.055)))
-        .animation(reduceMotion ? nil : .snappy(duration: 0.23), value: selection)
-    }
-
-    @ViewBuilder private var thumb: some View {
-        if #available(macOS 26, *) {
-            Capsule().fill(.white.opacity(0.10))
-                .glassEffect(.regular.interactive(), in: Capsule())
-        } else {
-            Capsule().fill(.white.opacity(0.14))
+        .background {
+            if #available(macOS 26, *) {
+                Color.clear.glassEffect(.regular.tint(.black.opacity(0.20)), in: Capsule())
+            } else {
+                Capsule().fill(.thickMaterial)
+            }
         }
     }
 }
