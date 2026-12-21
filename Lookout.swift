@@ -266,13 +266,21 @@ private final class MenuPanel: NSPanel {
         selection.isHidden = false
         panel.makeKeyAndOrderFront(nil)
         outsideClick = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in
-            guard let self, self.panel.attachedSheet == nil else { return }
-            self.dismiss()
+            let location = NSEvent.mouseLocation
+            Task { @MainActor in
+                guard let self, self.panel.isVisible, self.panel.attachedSheet == nil, !self.isOnButton(location) else { return }
+                self.dismiss()
+            }
         }
         Task { @MainActor in
             let status = await Task.detached { SMAppService.mainApp.status }.value
             if status != watch.login { watch.login = status }
         }
+    }
+
+    private func isOnButton(_ point: NSPoint) -> Bool {
+        guard let button = item?.button, let window = button.window else { return false }
+        return window.convertToScreen(button.convert(button.bounds, to: nil)).contains(point)
     }
 
     func windowDidResignKey(_ notification: Notification) {
