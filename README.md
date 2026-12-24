@@ -1,6 +1,6 @@
 # Lookout
 
-A macOS menu bar app that compares Wi-Fi DNS settings, samples DNS responses and checks HTTPS certificates. The dot on the menu bar icon calls attention to a change, unexpected result or incomplete check.
+A macOS menu bar app that compares Wi-Fi DNS settings, samples DNS responses and checks HTTPS certificates. It also logs connected devices, wakes and unlocks. The dot on the menu bar icon calls attention to a change, unexpected result or incomplete check.
 
 ## Using Checks
 
@@ -19,6 +19,19 @@ On a connection you independently trust, select **Save reference**. Lookout keep
 
 These checks cover specific names and moments. They can miss selective interception, other apps’ traffic, changes between samples and settings outside the current user’s visibility. They cannot establish that the Mac is free of malware or reconstruct past network activity.
 
+## Activity
+
+**Activity** lists USB devices, Thunderbolt devices and drives as they connect and disconnect, and when the display wakes or sleeps and the Mac locks or unlocks. Lookout logs this only while it runs, so turn on **Open at Login**. At launch it compares connected devices with the last session and notes any difference. A device that was attached and removed in between leaves no trace. Just after the Mac wakes, devices that drop out for less than four seconds aren’t logged, because USB reconnects then.
+
+- A drive usually appears twice, once as a USB or Thunderbolt device and once as a drive with its capacity. Disk images are ignored. Displays, Bluetooth devices, power adapters and charge-only cables aren’t logged.
+- The display can wake without anyone present, for example for a notification. macOS doesn’t report failed unlock attempts to apps. Lock and unlock events come from system notifications that other software on this Mac could imitate.
+- Device names and serial numbers come from the device and can be imitated.
+- **Take a photo on unlock** is off by default and needs camera access. It uses the built-in camera or, without one, a connected webcam. The camera light turns on. The built-in camera doesn’t work with the lid closed.
+- **Send an ntfy notification on unlock** is off by default. It posts “Mac unlocked” and the time to the ntfy topic shown, by default a random one on ntfy.sh. Photos and device details are never sent. Topics on ntfy.sh have no password, so keep the address private. If the connection fails, Lookout keeps trying for up to an hour while it runs. Rarely, an alert can arrive twice. Turning notifications off or changing the topic cancels waiting alerts.
+- **Read** clears the log and deletes its photos right away, leaving one “Activity cleared” entry.
+- The last 500 entries and their photos are kept in `~/Library/Application Support/local.inzn.Lookout/Activity`, readable only by your user account and never uploaded. Anyone using your unlocked account can delete them. If the log can’t be read, Lookout sets the folder aside and starts a new one.
+- Ad hoc builds have no stable identity, so macOS may ask for camera access again after each rebuild. Sign with `SIGN_IDENTITY` to avoid this.
+
 ## Build and test
 
 On macOS 26 or later with Xcode command line tools, use an ad hoc build for development.
@@ -27,7 +40,7 @@ On macOS 26 or later with Xcode command line tools, use an ad hoc build for deve
 ./build.sh
 open Lookout.app
 mkdir -p .build
-swiftc -strict-concurrency=complete Network.swift Audit.swift Checks.swift Tests.swift -o .build/tests
+swiftc -strict-concurrency=complete Network.swift Audit.swift Checks.swift Notify.swift Activity.swift Tests.swift -o .build/tests
 .build/tests
 ```
 

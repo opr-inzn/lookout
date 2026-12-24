@@ -171,6 +171,7 @@ private final class MenuPanel: NSPanel {
 
 @MainActor final class StatusController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let watch = Watch()
+    private let activity = ActivityLog()
     private let panel = MenuPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
                                   backing: .buffered, defer: false)
     private var outsideClick: Any?
@@ -186,7 +187,10 @@ private final class MenuPanel: NSPanel {
     private let selection = SelectionBackground()
     private var observation: AnyCancellable?
 
+    func applicationWillTerminate(_ notification: Notification) { activity.stop() }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        activity.start()
         let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item = status
         status.autosaveName = "Item-0"
@@ -217,7 +221,7 @@ private final class MenuPanel: NSPanel {
         panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .transient]
         panel.delegate = self
         panel.onCancel = { [weak self] in self?.dismiss() }
-        let content = Panel(watch: watch)
+        let content = Panel(watch: watch, activity: activity)
             .fixedSize(horizontal: false, vertical: true)
             .clipShape(RoundedRectangle(cornerRadius: 18))
             .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(.white.opacity(0.17)))
@@ -264,6 +268,7 @@ private final class MenuPanel: NSPanel {
         }
         positionPanel()
         selection.isHidden = false
+        activity.refreshCamera()
         panel.makeKeyAndOrderFront(nil)
         outsideClick = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in
             let location = NSEvent.mouseLocation
@@ -297,6 +302,7 @@ private final class MenuPanel: NSPanel {
 
 struct Panel: View {
     @ObservedObject var watch: Watch
+    @ObservedObject var activity: ActivityLog
     @State private var tab = 0
     @State private var copied = ""
     private let panelSpacing: CGFloat = 13
@@ -321,8 +327,9 @@ struct Panel: View {
         return min(maximum, pageHeights[tab] ?? maximum)
     }
     @State private var confirm = false
+    @State private var shownActivity = 50
     @State private var pendingReference: Event?
-    private let tabs = ["DNS", "Checks", "Connection", "History"]
+    private let tabs = ["DNS", "Checks", "Network", "History", "Activity"]
     let violet = Color(red: 0.63, green: 0.62, blue: 1)
     var body: some View {
         VStack(spacing: panelSpacing) {
@@ -385,6 +392,10 @@ struct Panel: View {
                             Button("Cancel", role: .cancel) {}
                         }
                 }
+                if tab == 4 {
+                    Button("Read") { activity.clear() }.disabled(!activity.canClear)
+                        .help("Mark everything as read. This clears the log and deletes its photos.")
+                }
                 Button("Quit") { NSApp.terminate(nil) }.keyboardShortcut("q")
             }.controlSize(.small)
                 .padding(.top, tab == 3 ? -3 : 0)
@@ -408,7 +419,9 @@ struct Panel: View {
     }
 
     @ViewBuilder private var page: some View {
-        if let r = watch.current {
+        if tab == 4 {
+            activityPage
+        } else if let r = watch.current {
             if tab == 0 {
                 let accent: Color = watch.audit?.anomaly == true ? .red : watch.warning || !watch.differences.isEmpty ? .orange : watch.audit == nil ? .secondary : .mint
                 HStack(alignment: .top,spacing: 11) {
@@ -477,6 +490,42 @@ struct Panel: View {
                 Text("Checking connection…").foregroundStyle(.secondary)
             }.frame(height: 90)
         }
+    }
+
+    private var activityPage: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            Toggle(isOn: Binding(get: { activity.photos }, set: { activity.setPhotos($0) })) {
+                Text("Take a photo on unlock").frame(maxWidth: .infinity, alignment: .leading)
+            }.toggleStyle(.switch).controlSize(.small).tint(violet)
+            if activity.photos && activity.camera != .authorized {
+                if activity.camera == .restricted {
+                    Text("Camera access is restricted on this Mac.").font(.callout).foregroundStyle(.orange)
+                } else {
+                    Button("Allow camera access…") { activity.requestCamera() }.controlSize(.small)
+                }
+            }
+            Toggle(isOn: Binding(get: { activity.notifies }, set: { activity.setNotifies($0) })) {
+                Text("Send an ntfy notification on unlock").frame(maxWidth: .infinity, alignment: .leading)
+            }.toggleStyle(.switch).controlSize(.small).tint(violet)
+            if activity.notifies {
+                NtfySettings(activity: activity, draft: activity.topic)
+            }
+            if let error = activity.monitorError {
+                Text(error).font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
+            if let error = activity.saveError {
+                Text(error).font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
+            Divider()
+            let events = activity.state.events
+            if events.isEmpty { Text("Starting…").foregroundStyle(.secondary) }
+            ForEach(events.prefix(shownActivity)) { event in
+                ActivityRow(event: event, photo: activity.photoURL(event), violet: violet)
+            }
+            if events.count > shownActivity {
+                Button("Show older") { shownActivity += 50 }.buttonStyle(.link).font(.callout)
+            }
+        }.padding(.horizontal, 3).padding(.vertical, 4)
     }
 
     private var historyRows: some View {
@@ -742,6 +791,100 @@ private struct HistoryEntry: View {
             Text(name).foregroundStyle(.secondary)
             Text(value.isEmpty ? "Unavailable" : value).fixedSize(horizontal: false, vertical: true)
         }
+    }
+}
+
+private struct NtfySettings: View {
+    @ObservedObject var activity: ActivityLog
+    // Edits apply on Save, so an unlock can't go to a half-typed topic.
+    @State var draft: String
+
+    private func save() {
+        guard let url = Ntfy.endpoint(draft) else { return }
+        draft = url.absoluteString
+        activity.setTopic(draft)
+    }
+
+    var body: some View {
+        let valid = Ntfy.endpoint(draft) != nil
+        TextField("https://ntfy.sh/topic", text: $draft).onSubmit(save)
+            .textFieldStyle(.roundedBorder).font(.system(.caption, design: .monospaced)).accessibilityLabel("ntfy topic address")
+        HStack {
+            if draft != activity.topic {
+                Button("Save", action: save).disabled(!valid)
+                Button("Revert") { draft = activity.topic }
+            } else {
+                Button("Copy address") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(activity.topic, forType: .string)
+                }
+                Button("Send test") { activity.testNotification() }.disabled(activity.testResult == "Sending…")
+                if let result = activity.testResult { Text(result).foregroundStyle(.secondary) }
+            }
+        }.controlSize(.small)
+        if !valid {
+            Text("Enter an https address with one topic name.").font(.callout).foregroundStyle(.orange)
+        }
+    }
+}
+
+private struct ActivityRow: View {
+    let event: Activity
+    let photo: URL?
+    let violet: Color
+    @State private var thumbnail: NSImage?
+
+    private var label: (String, String, Color) {
+        switch event.kind {
+        case .started: ("Lookout started", "eye", .secondary)
+        case .stopped: ("Lookout quit", "eye.slash", .orange)
+        case .connected: ((event.name ?? "Device") + " connected", "cable.connector", violet)
+        case .disconnected: ((event.name ?? "Device") + " disconnected", "cable.connector.slash", .secondary)
+        case .woke: ("Display woke", "sun.max", violet)
+        case .slept: ("Display went to sleep", "moon", .secondary)
+        case .unlocked: ("Mac unlocked", "lock.open", violet)
+        case .locked: ("Mac locked", "lock", .secondary)
+        case .cleared: ("Activity cleared", "trash", .orange)
+        }
+    }
+
+    var body: some View {
+        let (title, symbol, tint) = label
+        let today = Calendar.current.isDateInToday(event.time)
+        HStack(alignment: .top, spacing: 9) {
+            Image(systemName: symbol).foregroundStyle(tint).frame(width: 20)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).fixedSize(horizontal: false, vertical: true)
+                ForEach([event.detail, event.photoError, event.notifyError].compactMap { $0 }, id: \.self) { line in
+                    Text(line).font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                }
+                if let photo {
+                    Button { NSWorkspace.shared.open(photo) } label: {
+                        ZStack {
+                            Color.white.opacity(0.06)
+                            if let thumbnail { Image(nsImage: thumbnail).resizable().scaledToFill() }
+                        }
+                        .frame(width: 112, height: 63).clipShape(RoundedRectangle(cornerRadius: 7))
+                    }
+                    .buttonStyle(.plain).help("Open photo").accessibilityLabel("Open photo")
+                    .task(id: photo) {
+                        let image = await Task.detached { () -> CGImage? in
+                            guard let source = CGImageSourceCreateWithURL(photo as CFURL, nil) else { return nil }
+                            return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                kCGImageSourceCreateThumbnailWithTransform: true,
+                                kCGImageSourceThumbnailMaxPixelSize: 224
+                            ] as CFDictionary)
+                        }.value
+                        thumbnail = image.map { NSImage(cgImage: $0, size: .zero) }
+                    }
+                }
+            }
+            Spacer(minLength: 3)
+            Text(event.time.formatted(date: today ? .omitted : .abbreviated, time: .shortened))
+                .monospacedDigit().foregroundStyle(.secondary).font(.caption)
+        }.frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

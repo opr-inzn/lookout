@@ -219,6 +219,72 @@ import Foundation
         let restored = try! JSONDecoder().decode(Audit.self, from: JSONEncoder().encode(legacy))
         precondition(restored.checks == nil)
 
+        // Device parsing: identity, hostile strings, built-in hardware and virtual disks
+        let stick: [String: Any] = ["idVendor": 0x0781, "idProduct": 0x5581, "USB Vendor Name": "SanDisk", "USB Product Name": " Ultra\n",
+                                    "USB Serial Number": "4C53", "locationID": 1]
+        let usb = Device.usb(stick)!
+        precondition(usb.name == "SanDisk Ultra" && usb.detail == "USB · 0781:5581 · Serial 4C53")
+        precondition(Device.usb(stick.merging(["Built-In": true]) { $1 }) == nil && Device.usb([:]) == nil)
+        precondition(Device.usb(["idVendor": 1, "idProduct": 2, "bDeviceClass": 9])?.name == "Unnamed USB device")
+        precondition(Device.usb(stick.merging(["USB Product Name": String(repeating: "x", count: 5000)]) { $1 })!.name.count < 100)
+        precondition(Device.thunderbolt(["Route String": 0, "Device Model Name": "iOS"]) == nil)
+        precondition(Device.thunderbolt(["Route String": 1, "Device Vendor Name": "CalDigit", "Device Model Name": "TS4"])?.name == "CalDigit TS4")
+        let drive: [String: Any] = ["DAMediaWhole": true, "DADeviceInternal": false, "DADeviceProtocol": "USB", "DADeviceModel": "Extreme SSD", "DAMediaSize": 1_000_000_000]
+        precondition(Device.disk(drive)?.name == "Extreme SSD")
+        precondition(Device.disk(drive.merging(["DADeviceInternal": true]) { $1 }) == nil)
+        precondition(Device.disk(drive.filter { $0.key != "DADeviceInternal" }) != nil)
+        precondition(Device.disk(drive.merging(["DADeviceInternal": true, "DAMediaRemovable": true]) { $1 }) != nil)
+        precondition(Device.disk(drive.merging(["DADeviceProtocol": "Disk Image"]) { $1 }) == nil)
+        precondition(Device.disk(drive.merging(["DADeviceProtocol": "Virtual Interface"]) { $1 }) == nil)
+        precondition(Device.disk(drive.merging(["DAMediaWhole": false]) { $1 }) == nil)
+        precondition(Device.disk(drive.merging(["DAMediaContent": "EF57347C-0000-11AA-AA11-00306543ECAC"]) { $1 }) == nil)
+
+        // ActivityState: first run baseline, duplicates, ordering, gaps between sessions, limit
+        var log = ActivityState()
+        log.begin(firstRun: true, asleep: false, locked: false, at: t1)
+        log.reconcile(found: [usb.key: usb], complete: true, at: t1)
+        precondition(log.events.count == 1 && log.events[0].detail == "Already connected: SanDisk Ultra")
+        log.connect(usb, at: t1)
+        precondition(log.events.count == 1)
+        precondition(log.session(.woke, at: t1) == nil && log.session(.unlocked, at: t1) == nil)
+        precondition(log.session(.slept, at: t1 + 5) != nil && log.session(.slept, at: t1 + 6) == nil)
+        precondition(log.session(.locked, at: t1 + 7) != nil)
+        precondition(log.session(.woke, at: t1 + 10) != nil && log.session(.unlocked, at: t1 + 12) != nil)
+        log.disconnect(usb.key, at: t1 + 8)
+        precondition(log.events.map(\.kind) == [.unlocked, .woke, .disconnected, .locked, .slept, .started])
+        log.disconnect(usb.key, at: t2)
+        precondition(log.events.count == 6)
+        precondition(try! JSONDecoder().decode(ActivityState.self, from: JSONEncoder().encode(log)) == log)
+        // Launching while asleep and locked keeps the first wake and unlock, even before devices are compared
+        log.begin(firstRun: false, asleep: true, locked: true, at: t2)
+        precondition(log.events[0].detail == "The previous session ended unexpectedly")
+        precondition(log.session(.woke, at: t2 + 1) != nil && log.session(.unlocked, at: t2 + 1) != nil)
+        log.reconcile(found: [usb.key: usb], complete: true, at: t2)
+        precondition(log.events[2].kind == .connected && log.events[2].detail!.hasSuffix("Found when Lookout started"))
+        log.add(Activity(time: t2 + 2, kind: .stopped))
+        log.begin(firstRun: false, asleep: false, locked: false, at: t2 + 3)
+        precondition(log.events[0].detail == nil)
+        log.reconcile(found: [:], complete: false, at: t2 + 3)
+        precondition(log.events[0].kind == .started && log.present.count == 1)
+        log.reconcile(found: [:], complete: true, at: t2 + 3)
+        precondition(log.events[0].kind == .disconnected && log.present.isEmpty)
+        let old = #"{"events":[],"present":{},"asleep":false,"locked":false}"#
+        precondition(try! JSONDecoder().decode(ActivityState.self, from: Data(old.utf8)).baseline == nil)
+        for i in 0..<600 { log.add(Activity(time: t2 + 10 + Double(i), kind: .locked)) }
+        precondition(log.events.count == ActivityState.limit && log.events[0].time == t2 + 609)
+
+        // ntfy addresses
+        precondition(Ntfy.endpoint(Ntfy.newTopic()) != nil && Ntfy.newTopic() != Ntfy.newTopic())
+        precondition(Ntfy.endpoint(" https://push.example.com:8443/my_topic\n") != nil)
+        for bad in ["", "topic", "http://ntfy.sh/topic", "https://ntfy.sh/", "https://ntfy.sh/a/b", "https://u:p@ntfy.sh/a", "https://ntfy.sh/a?b=c"] {
+            precondition(Ntfy.endpoint(bad) == nil)
+        }
+
+        precondition(Ntfy.outcome(status: 200, body: Data(#"{"id":"x","event":"message"}"#.utf8)) == .sent)
+        precondition(Ntfy.outcome(status: 200, body: Data("<html>Sign in</html>".utf8)) == .rejected)
+        precondition(Ntfy.outcome(status: 302, body: Data()) == .rejected && Ntfy.outcome(status: 403, body: Data()) == .rejected)
+        precondition(Ntfy.outcome(status: 429, body: Data()) == .retry && Ntfy.outcome(status: 503, body: Data()) == .retry)
+
         print("Offline tests passed")
         guard CommandLine.arguments.contains("--live") else { return }
         let live = await Reading.scan().0
