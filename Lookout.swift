@@ -172,6 +172,7 @@ private final class MenuPanel: NSPanel {
 @MainActor final class StatusController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let watch = Watch()
     private let activity = ActivityLog()
+    private let updates = Updates()
     private let panel = MenuPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
                                   backing: .buffered, defer: false)
     private var outsideClick: Any?
@@ -191,6 +192,7 @@ private final class MenuPanel: NSPanel {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         activity.start()
+        updates.start()
         let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item = status
         status.autosaveName = "Item-0"
@@ -221,7 +223,7 @@ private final class MenuPanel: NSPanel {
         panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .transient]
         panel.delegate = self
         panel.onCancel = { [weak self] in self?.dismiss() }
-        let content = Panel(watch: watch, activity: activity)
+        let content = Panel(watch: watch, activity: activity, updates: updates)
             .fixedSize(horizontal: false, vertical: true)
             .clipShape(RoundedRectangle(cornerRadius: 18))
             .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(.white.opacity(0.17)))
@@ -303,6 +305,7 @@ private final class MenuPanel: NSPanel {
 struct Panel: View {
     @ObservedObject var watch: Watch
     @ObservedObject var activity: ActivityLog
+    @ObservedObject var updates: Updates
     @State private var tab = 0
     @State private var copied = ""
     private let panelSpacing: CGFloat = 13
@@ -411,6 +414,14 @@ struct Panel: View {
             Image(nsImage: MenuIcon.normal).renderingMode(.template).resizable().frame(width: 25, height: 22.5)
                 .foregroundStyle(violet)
             Text("Lookout").font(.system(size: 17,weight: .semibold))
+            if let version = updates.available {
+                Button("Update to \(version)") { updates.check() }
+                    .buttonStyle(.borderedProminent).controlSize(.small).tint(violet)
+            } else {
+                Button(updates.version) { updates.check() }
+                    .buttonStyle(.plain).font(.callout).monospacedDigit().foregroundStyle(.secondary)
+                    .help("Check for updates").accessibilityLabel("Version \(updates.version), check for updates")
+            }
             Spacer()
             if let r = watch.current {
                 Text([r.name,r.device].filter { !$0.isEmpty }.joined(separator: " · ")).lineLimit(1).foregroundStyle(.secondary)

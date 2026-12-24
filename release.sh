@@ -25,6 +25,12 @@ previous=$(git describe --tags --abbrev=0 2>/dev/null || true)
 keychain=(${NOTARY_KEYCHAIN:+--keychain "$NOTARY_KEYCHAIN"})
 xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" ${keychain[@]+"${keychain[@]}"} >/dev/null
 
+
+# Installed copies only accept updates signed with the key they were built with.
+sparkle=$(./sparkle.sh)
+key=$(sed -n 's:.*<key>SUPublicEDKey</key><string>\(.*\)</string>.*:\1:p' build.sh)
+[[ "$("$sparkle/bin/generate_keys" --account lookout -p)" == "$key" ]] || fail "The update key in the keychain doesn’t match build.sh"
+
 mkdir -p .build
 (
     swiftc -strict-concurrency=complete Network.swift Audit.swift Checks.swift Notify.swift Activity.swift Tests.swift -o .build/tests
@@ -35,8 +41,13 @@ wait "$tests" || fail "Tests failed"
 [[ $built == 0 ]] || fail "Build failed"
 
 ./notarize.sh
-archive=".build/Lookout-$version.zip"
+feed=$(mktemp -d "$PWD/.build/feed.XXXXXX")
+archive="$feed/Lookout-$version.zip"
 mv .build/Lookout.zip "$archive"
+printf '%s\n' "$notes" > "$feed/Lookout-$version.md"
+"$sparkle/bin/generate_appcast" --account lookout --embed-release-notes --maximum-deltas 0 \
+    --download-url-prefix "https://github.com/opr-inzn/lookout/releases/download/$tag/" -o "$feed/appcast.xml" "$feed"
+grep -q 'edSignature=' "$feed/appcast.xml" || fail "The update feed isn’t signed"
 [[ -z "$(git status --porcelain)" && "$(git rev-parse HEAD)" == "$commit" ]] || fail "The repository changed during the build"
-gh release create "$tag" "$archive" --target "$commit" --title "Lookout $version" --notes "$notes"
+gh release create "$tag" "$archive" "$feed/appcast.xml" --target "$commit" --title "Lookout $version" --notes "$notes"
 git fetch --quiet --tags origin

@@ -4,7 +4,7 @@ cd "$(dirname "$0")"
 : "${NOTARY_PROFILE:?Set NOTARY_PROFILE to your notarytool Keychain profile}"
 app=Lookout.app
 keychain=(${NOTARY_KEYCHAIN:+--keychain "$NOTARY_KEYCHAIN"})
-codesign --verify --strict "$app"
+codesign --verify --deep --strict "$app"
 codesign -dv --verbose=4 "$app" 2>&1 | grep '^Authority=Developer ID Application:'
 mkdir -p .build
 archive=.build/Lookout.zip

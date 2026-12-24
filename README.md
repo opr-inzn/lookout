@@ -33,6 +33,12 @@ These checks cover specific names and moments. They can miss selective intercept
 - The last 500 entries and their photos are kept in `~/Library/Application Support/local.inzn.Lookout/Activity`, readable only by your user account. Nothing is uploaded unless you turn on **Include the photo**. Anyone using your unlocked account can delete them. If the log can’t be read, Lookout sets the folder aside and starts a new one.
 - Ad hoc builds have no stable identity, so macOS may ask for camera access again after each rebuild. Sign with `SIGN_IDENTITY` to avoid this.
 
+## Updates
+
+Lookout uses [Sparkle](https://sparkle-project.org) to check this repository’s latest release once a day. GitHub sees your IP address and Lookout’s version when it does. No other information is sent. A new version appears next to the Lookout title and installs only when you choose to. Click the version number to check yourself. The update and its feed must both be signed with Lookout’s key.
+
+To turn off automatic checks, run `defaults write local.inzn.Lookout SUEnableAutomaticChecks -bool false` and reopen Lookout.
+
 ## Build and test
 
 On macOS 26 or later with Xcode command line tools, use an ad hoc build for development.
@@ -66,7 +72,7 @@ Raise both version numbers in `build.sh`, commit and push `main`, then run the f
 ./release.sh [notes.md]
 ```
 
-It runs the offline tests, builds, notarizes and publishes a GitHub release tagged with the version. Without a notes file, it lists the commits since the last release. Set `NOTARY_KEYCHAIN` if the notary profile isn’t in the default keychain.
+It runs the offline tests, builds, notarizes and publishes a GitHub release tagged with the version, including the signed `appcast.xml` that installed copies read. The private update key is in the login keychain under the `lookout` account. Keep a backup, because installed copies can’t be updated without it. Without a notes file, it lists the commits since the last release. Set `NOTARY_KEYCHAIN` if the notary profile isn’t in the default keychain.
 
 ## License
 
