@@ -47,7 +47,9 @@ mv .build/Lookout.zip "$archive"
 printf '%s\n' "$notes" > "$feed/Lookout-$version.md"
 "$sparkle/bin/generate_appcast" --account lookout --embed-release-notes --maximum-deltas 0 \
     --download-url-prefix "https://github.com/opr-inzn/lookout/releases/download/$tag/" -o "$feed/appcast.xml" "$feed"
-grep -q 'edSignature=' "$feed/appcast.xml" || fail "The update feed isn’t signed"
+grep -q 'sparkle:edSignature=' "$feed/appcast.xml" || fail "The update isn’t signed"
+grep -q '<!-- sparkle-signatures:' "$feed/appcast.xml" || fail "The update feed isn’t signed"
+grep -q '<sparkle:bundleIdentifier>local.inzn.Lookout<' "$feed/appcast.xml" || fail "The update feed doesn’t name Lookout"
 [[ -z "$(git status --porcelain)" && "$(git rev-parse HEAD)" == "$commit" ]] || fail "The repository changed during the build"
 gh release create "$tag" "$archive" "$feed/appcast.xml" --target "$commit" --title "Lookout $version" --notes "$notes"
 git fetch --quiet --tags origin

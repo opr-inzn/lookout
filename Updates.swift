@@ -8,7 +8,11 @@ import Sparkle
     let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
     private lazy var controller = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: nil, userDriverDelegate: self)
 
-    func start() { controller.startUpdater() }
+    func start() {
+        // Another app could have stored a different address in Lookout's preferences.
+        controller.updater.clearFeedURLFromUserDefaults()
+        controller.startUpdater()
+    }
 
     /// Also brings up an update that was found in the background.
     func check() {

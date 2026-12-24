@@ -135,7 +135,7 @@ struct Comparison: Codable, Equatable {
 
     static func check(_ host: String, session: URLSession? = nil) async -> Self {
         let ownsSession = session == nil
-        let activeSession = session ?? URLSession(configuration: .ephemeral, delegate: ProbeDelegate(), delegateQueue: nil)
+        let activeSession = session ?? URLSession(configuration: .brief, delegate: ProbeDelegate(), delegateQueue: nil)
         defer { if ownsSession { activeSession.invalidateAndCancel() } }
         async let google = remote("https://dns.google/resolve", host, session: activeSession)
         async let cloudflare = remote("https://cloudflare-dns.com/dns-query", host, session: activeSession)
@@ -169,6 +169,15 @@ struct Comparison: Codable, Equatable {
     }
 }
 
+extension URLSessionConfiguration {
+    /// Request timeouts only cover silence, so also limit how long a slow server can keep a request open.
+    static var brief: URLSessionConfiguration {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForResource = 60
+        return configuration
+    }
+}
+
 // Use the system trust decision, never accept invalid certificates or follow redirects.
 final class ProbeDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     private let lock = NSLock()
@@ -190,7 +199,7 @@ final class ProbeDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable
         let root = chain?.last
         let observation = Certificate(host: space.host, accepted: valid,
             anchor: root.map { digest(SecCertificateCopyData($0) as Data) },
-            name: root.flatMap { SecCertificateCopySubjectSummary($0) as String? })
+            name: root.flatMap { (SecCertificateCopySubjectSummary($0) as String?).map(singleLine) })
         lock.withLock { observed = observation }
         completionHandler(valid ? .performDefaultHandling : .cancelAuthenticationChallenge, nil)
     }
@@ -212,7 +221,7 @@ struct Certificate: Codable, Equatable {
             return Certificate(host: host, accepted: nil, anchor: nil, name: nil)
         }
         let delegate = ProbeDelegate()
-        let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
+        let session = URLSession(configuration: .brief, delegate: delegate, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 7)
         request.httpMethod = "HEAD"
@@ -235,7 +244,7 @@ struct Checks: Codable, Equatable {
     }
 
     static func run(_ reading: Reading) async -> Self {
-        let dohSession = URLSession(configuration: .ephemeral, delegate: ProbeDelegate(), delegateQueue: nil)
+        let dohSession = URLSession(configuration: .brief, delegate: ProbeDelegate(), delegateQueue: nil)
         defer { dohSession.invalidateAndCancel() }
         async let first = Comparison.check("one.one.one.one", session: dohSession)
         async let second = Comparison.check("dns.google", session: dohSession)

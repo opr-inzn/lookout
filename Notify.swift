@@ -2,7 +2,7 @@ import Foundation
 
 /// Sends a short message to an ntfy topic. It never includes device names or network details.
 enum Ntfy {
-    enum Outcome: Equatable { case sent, retry, rejected }
+    enum Outcome: Equatable { case sent, busy, intercepted, rejected }
 
     static func newTopic() -> String {
         let letters = Array("abcdefghijklmnopqrstuvwxyz0123456789")
@@ -21,8 +21,9 @@ enum Ntfy {
     /// A login page can also answer 200, so only ntfy's own confirmation counts as sent.
     static func outcome(status: Int, body: Data) -> Outcome {
         struct Reply: Decodable { let event: String }
-        if status == 200 { return (try? JSONDecoder().decode(Reply.self, from: body))?.event == "message" ? .sent : .rejected }
-        return status == 408 || status == 429 || status >= 500 ? .retry : .rejected
+        if status == 200 { return (try? JSONDecoder().decode(Reply.self, from: body))?.event == "message" ? .sent : .intercepted }
+        if (300..<400).contains(status) || status == 407 || status == 511 { return .intercepted }
+        return status == 408 || status == 429 || status >= 500 ? .busy : .rejected
     }
 
     /// Redirects could carry the message to another host.
@@ -31,7 +32,7 @@ enum Ntfy {
                         newRequest request: URLRequest) async -> URLRequest? { nil }
     }
 
-    private static let session = URLSession(configuration: .ephemeral, delegate: NoRedirects(), delegateQueue: nil)
+    private static let session = URLSession(configuration: .brief, delegate: NoRedirects(), delegateQueue: nil)
 
     /// Headers only carry ASCII, and formatted times can contain special spaces.
     private static func header(_ text: String) -> String {
@@ -53,28 +54,40 @@ enum Ntfy {
         return request
     }
 
-    /// Retries connection problems until the window closes. Returns false when rejected, expired or cancelled.
-    static func send(_ title: String, _ message: String, photo: Data? = nil, to url: URL, retryFor window: TimeInterval) async -> Bool {
-        var photo = photo
-        let deadline = Date() + window
-        var delay = 2.0
+    /// Retries while offline, behind a login page or when the server is busy. Returns false when rejected, expired or cancelled.
+    /// Asks for the photo before every attempt, so one that was deleted meanwhile isn't uploaded.
+    static func send(_ title: String, _ message: String, photo: @MainActor @Sendable () -> Data? = { nil },
+                     to url: URL, retryFor window: Duration) async -> Bool {
+        // Stands still while the Mac sleeps.
+        let clock = SuspendingClock()
+        let deadline = clock.now + window
+        var delay = Duration.seconds(2)
+        var includesPhoto = true
+        var refusals = 0
         while !Task.isCancelled {
-            if let (data, response) = try? await session.data(for: request(title, message, photo: photo, to: url)), let http = response as? HTTPURLResponse {
-                let outcome = outcome(status: http.statusCode, body: data)
-                // Servers limit attachments. The alert matters more than its photo.
-                if outcome != .sent, photo != nil {
-                    photo = nil
-                    continue
-                }
-                switch outcome {
+            let image = includesPhoto ? await photo() : nil
+            if let (data, response) = try? await session.data(for: request(title, message, photo: image, to: url)),
+               let status = (response as? HTTPURLResponse)?.statusCode {
+                switch outcome(status: status, body: data) {
                 case .sent: return true
-                case .rejected: return false
-                case .retry: break
+                case .rejected:
+                    guard image != nil else { return false }
+                    // Servers limit attachments. The alert matters more than its photo.
+                    includesPhoto = false
+                    continue
+                case .busy where image != nil:
+                    refusals += 1
+                    // 429 can also mean that the daily allowance for attachments is used up.
+                    if status == 429 || refusals == 3 {
+                        includesPhoto = false
+                        continue
+                    }
+                case .busy, .intercepted: break
                 }
             }
-            guard Date() + delay < deadline else { return false }
-            try? await Task.sleep(for: .seconds(delay))
-            delay = min(delay * 2, 60)
+            guard clock.now + delay < deadline else { return false }
+            try? await Task.sleep(for: delay, clock: clock)
+            delay = min(delay * 2, .seconds(60))
         }
         return false
     }

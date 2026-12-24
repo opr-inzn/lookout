@@ -9,14 +9,7 @@ struct Device: Codable, Equatable, Sendable {
     var name: String
     var detail: String
 
-    /// Hardware strings are supplied by the device, so keep them short and on one line.
-    private static func clean(_ value: Any?) -> String {
-        guard let text = value as? String else { return "" }
-        let visible = text.unicodeScalars.filter {
-            !CharacterSet.controlCharacters.contains($0) && !CharacterSet.newlines.contains($0)
-        }
-        return String(String(String.UnicodeScalarView(visible)).trimmingCharacters(in: .whitespaces).prefix(80))
-    }
+    private static func clean(_ value: Any?) -> String { (value as? String).map(singleLine) ?? "" }
 
     private static func title(_ vendor: String, _ product: String) -> String {
         if product.isEmpty { return vendor }
@@ -41,7 +34,7 @@ struct Device: Codable, Equatable, Sendable {
         guard let route = p["Route String"] as? Int, route != 0 else { return nil }
         let uid = (p["UID"] as? NSNumber)?.uint64Value ?? 0
         let name = title(clean(p["Device Vendor Name"]), clean(p["Device Model Name"]))
-        return Device(key: "tb:\(uid):\(route)", name: name.isEmpty ? "Unnamed Thunderbolt device" : name, detail: "Thunderbolt")
+        return Device(key: "tb:\(uid):\(route)", name: name.isEmpty ? "Unnamed Thunderbolt device" : name, detail: "Thunderbolt · " + String(uid, radix: 16))
     }
 
     static func disk(_ d: [String: Any]) -> Device? {
@@ -73,6 +66,17 @@ struct Activity: Codable, Equatable, Identifiable, Sendable {
     var photo: String?
     var photoError: String?
     var notifyError: String?
+
+    var photoFile: String { id.uuidString + ".jpg" }
+
+    /// Each group has its own limit, so plugging a device in and out can't push out unlocks and their photos.
+    fileprivate var group: Int {
+        switch kind {
+        case .connected, .disconnected: 0
+        case .woke, .slept: 1
+        case .started, .stopped, .unlocked, .locked, .cleared: 2
+        }
+    }
 }
 
 /// The log without any system hooks, so its rules can be tested.
@@ -89,15 +93,16 @@ struct ActivityState: Codable, Equatable, Sendable {
         // Disconnections are confirmed late, so keep the list ordered by time.
         let index = events.firstIndex { $0.time <= event.time } ?? events.endIndex
         events.insert(event, at: index)
-        if events.count > Self.limit { events.removeLast(events.count - Self.limit) }
+        if events.count(where: { $0.group == event.group }) > Self.limit,
+           let oldest = events.lastIndex(where: { $0.group == event.group }) { events.remove(at: oldest) }
     }
 
-    mutating func begin(firstRun: Bool, asleep: Bool, locked: Bool, at time: Date) {
+    mutating func begin(firstRun: Bool, asleep: Bool, locked: Bool, at time: Date, note: String? = nil) {
         let crashed = !firstRun && events.first.map { $0.kind != .stopped } == true
         if firstRun { baseline = false }
         self.asleep = asleep
         self.locked = locked
-        add(Activity(time: time, kind: .started, detail: crashed ? "The previous session ended unexpectedly" : nil))
+        add(Activity(time: time, kind: .started, detail: note ?? (crashed ? "The previous session ended unexpectedly" : nil)))
     }
 
     /// Compares what is attached with the last session. An incomplete list can't show that something is gone.
@@ -105,7 +110,8 @@ struct ActivityState: Codable, Equatable, Sendable {
         if baseline == false {
             let names = found.values.map(\.name).sorted()
             if !names.isEmpty, let index = events.firstIndex(where: { $0.kind == .started && $0.time == time }) {
-                events[index].detail = "Already connected: " + names.joined(separator: ", ")
+                events[index].detail = [events[index].detail, "Already connected: " + names.joined(separator: ", ")]
+                    .compactMap { $0 }.joined(separator: ". ")
             }
             present = found
             baseline = true
@@ -335,6 +341,8 @@ private final class Snapshot: NSObject, AVCapturePhotoCaptureDelegate, @unchecke
     private var sends = [UUID: Task<Void, Never>]()
     private var shot: Task<Data?, Never>?
     private var firstRun = true
+    private var startNote: String?
+    private var laterSave: Task<Void, Never>?
     private var canSave = true
     private var sleeping = false
     private var settledAt = Date.distantPast
@@ -347,18 +355,28 @@ private final class Snapshot: NSObject, AVCapturePhotoCaptureDelegate, @unchecke
     init() {
         let parent = URL.applicationSupportDirectory.appending(path: Bundle.main.bundleIdentifier ?? "local.inzn.Lookout")
         folder = parent.appending(path: "Activity")
-        if FileManager.default.fileExists(atPath: file.path) {
-            if let data = try? Data(contentsOf: file), let saved = try? JSONDecoder().decode(ActivityState.self, from: data) {
-                state = saved
-                firstRun = false
-            } else {
-                // Set the whole folder aside, because saving a new log would remove the photos of the old one.
-                let aside = parent.appending(path: "Activity-unreadable-\(Int(Date().timeIntervalSince1970))")
-                do { try FileManager.default.moveItem(at: folder, to: aside) } catch {
-                    canSave = false
-                    saveError = "The saved activity can’t be read. New entries won’t be kept after Lookout quits."
-                }
+        let files = FileManager.default
+        if (try? files.attributesOfItem(atPath: folder.path))?[.type] as? FileAttributeType == .typeSymbolicLink {
+            // Cleaning up photos would delete files somewhere else.
+            canSave = false
+            saveError = "The activity folder was replaced by a link. New entries won’t be kept after Lookout quits."
+            return
+        }
+        if let data = try? Data(contentsOf: file), let saved = try? JSONDecoder().decode(ActivityState.self, from: data) {
+            state = saved
+            firstRun = false
+        } else if let names = try? files.contentsOfDirectory(atPath: folder.path), names.contains(where: { $0 != ".DS_Store" }) {
+            // Set the whole folder aside, because saving a new log would remove the photos of the old one.
+            let aside = parent.appending(path: "Activity-unreadable-\(Int(Date().timeIntervalSince1970))")
+            do {
+                try files.moveItem(at: folder, to: aside)
+                startNote = "The previous log couldn’t be read and was set aside"
+            } catch {
+                canSave = false
+                saveError = "The saved activity can’t be read. New entries won’t be kept after Lookout quits."
             }
+        } else if UserDefaults.standard.bool(forKey: "activityLogged") {
+            startNote = "The previous log is missing"
         }
         let private700: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: private700)
@@ -367,9 +385,10 @@ private final class Snapshot: NSObject, AVCapturePhotoCaptureDelegate, @unchecke
 
     func start() {
         let began = Date()
-        state.begin(firstRun: firstRun, asleep: CGDisplayIsAsleep(CGMainDisplayID()) != 0, locked: Self.screenLocked, at: began)
+        state.begin(firstRun: firstRun, asleep: CGDisplayIsAsleep(CGMainDisplayID()) != 0, locked: Self.screenLocked, at: began, note: startNote)
         observeSession()
         save()
+        if saveError == nil { UserDefaults.standard.set(true, forKey: "activityLogged") }
         monitor.onConnect = { [weak self] in self?.connected($0) }
         monitor.onDisconnect = { [weak self] in self?.disconnected($0) }
         monitor.start()
@@ -406,7 +425,7 @@ private final class Snapshot: NSObject, AVCapturePhotoCaptureDelegate, @unchecke
         if starting != nil { starting?[device.key] = device; return }
         if let removal = removals.removeValue(forKey: device.key) { removal.cancel(); return }
         state.connect(device, at: Date())
-        save()
+        saveSoon()
     }
 
     private func disconnected(_ key: String) {
@@ -417,7 +436,7 @@ private final class Snapshot: NSObject, AVCapturePhotoCaptureDelegate, @unchecke
         }
         guard settling else {
             state.disconnect(key, at: time)
-            save()
+            saveSoon()
             return
         }
         removals[key]?.cancel()
@@ -446,6 +465,8 @@ private final class Snapshot: NSObject, AVCapturePhotoCaptureDelegate, @unchecke
         // The system can wake in the background with the display off. Only the display means someone may be there.
         observe(workspace, NSWorkspace.screensDidWakeNotification) {
             if $0.sleeping { $0.settle() }
+            // Catches up if the lock itself went unnoticed. Otherwise the coming unlock would be ignored.
+            if Self.screenLocked { $0.record(.locked) }
             $0.record(.woke)
         }
         observe(workspace, NSWorkspace.screensDidSleepNotification) { $0.record(.slept) }
@@ -458,8 +479,8 @@ private final class Snapshot: NSObject, AVCapturePhotoCaptureDelegate, @unchecke
                                 object: nil, suspensionBehavior: .deliverImmediately)
     }
 
-    @objc private func screenLocked(_ notification: Notification) { record(.locked) }
-    @objc private func screenUnlocked(_ notification: Notification) { unlocked() }
+    @objc private func screenLocked(_ notification: Notification) { confirm(.locked) }
+    @objc private func screenUnlocked(_ notification: Notification) { confirm(.unlocked) }
 
     private func observe(_ center: NotificationCenter, _ name: Notification.Name, _ action: @escaping @MainActor @Sendable (ActivityLog) -> Void) {
         center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
@@ -472,12 +493,16 @@ private final class Snapshot: NSObject, AVCapturePhotoCaptureDelegate, @unchecke
         settledAt = Date() + 10
     }
 
-    /// Any app can post this notification, so ignore it while macOS still reports a locked screen.
-    private func unlocked() {
-        let time = Date()
+    /// Any app can post these notifications, so only believe them once macOS reports the same state.
+    /// Otherwise a made-up lock and unlock would take a photo.
+    private func confirm(_ kind: Activity.Kind) {
+        let time = Date(), locked = kind == .locked
+        if Self.screenLocked == locked { return record(kind, at: time) }
         Task {
-            for _ in 0..<15 where Self.screenLocked { try? await Task.sleep(for: .milliseconds(200)) }
-            if !Self.screenLocked { record(.unlocked, at: time) }
+            for _ in 0..<60 {
+                try? await Task.sleep(for: .milliseconds(50))
+                if Self.screenLocked == locked { return record(kind, at: time) }
+            }
         }
     }
 
@@ -490,26 +515,37 @@ private final class Snapshot: NSObject, AVCapturePhotoCaptureDelegate, @unchecke
     }
 
     private func notify(_ event: Activity, photo: Task<Data?, Never>?) {
-        let url = Ntfy.endpoint(topic)
-        sends[event.id] = Task {
+        let id = event.id, url = Ntfy.endpoint(topic)
+        // Saved first, so the entry still says so if Lookout is stopped before the alert is out.
+        note(id, "Notification not sent yet")
+        sends[id] = Task {
             var sent = false
             let image = await photo?.value
             guard !Task.isCancelled else { return }
             // Delivery can be delayed while offline, so the message carries the time of the unlock.
             if let url {
                 sent = await Ntfy.send("Mac unlocked", "Unlocked at " + event.time.formatted(date: .abbreviated, time: .standard),
-                                       photo: image, to: url, retryFor: 3600)
+                                       photo: { self.wantsPhoto(id) ? image : nil }, to: url, retryFor: .seconds(3600))
             }
             guard !Task.isCancelled else { return }
-            sends[event.id] = nil
-            guard !sent, let index = state.events.firstIndex(where: { $0.id == event.id }) else { return }
-            state.events[index].notifyError = "Notification couldn’t be sent"
-            save()
+            sends[id] = nil
+            note(id, sent ? nil : "Notification couldn’t be sent")
         }
     }
 
+    private func note(_ id: UUID, _ text: String?) {
+        guard let index = state.events.firstIndex(where: { $0.id == id }) else { return }
+        state.events[index].notifyError = text
+        save()
+    }
+
+    var isSending: Bool { !sends.isEmpty }
+
     private func cancelSends() {
-        sends.values.forEach { $0.cancel() }
+        for (id, task) in sends {
+            task.cancel()
+            note(id, "Notification cancelled")
+        }
         sends = [:]
     }
 
@@ -532,7 +568,7 @@ private final class Snapshot: NSObject, AVCapturePhotoCaptureDelegate, @unchecke
         guard let url = Ntfy.endpoint(topic) else { return }
         testResult = "Sending…"
         Task {
-            let sent = await Ntfy.send("Lookout test", "Unlock notifications are working.", to: url, retryFor: 10)
+            let sent = await Ntfy.send("Lookout test", "Unlock notifications are working.", to: url, retryFor: .seconds(10))
             if Ntfy.endpoint(topic) == url { testResult = sent ? "Sent" : "Couldn’t send" }
         }
     }
@@ -573,8 +609,6 @@ private final class Snapshot: NSObject, AVCapturePhotoCaptureDelegate, @unchecke
     }
 
     func setPhotos(_ enabled: Bool) {
-        // A waiting alert may still hold a photo.
-        if !enabled { cancelSends() }
         photos = enabled
         UserDefaults.standard.set(enabled, forKey: "activityPhotos")
         if enabled { requestCamera() }
@@ -599,7 +633,10 @@ private final class Snapshot: NSObject, AVCapturePhotoCaptureDelegate, @unchecke
         if status != camera { camera = status }
     }
 
-    func photoURL(_ event: Activity) -> URL? { event.photo.map { folder.appending(path: $0) } }
+    func photoURL(_ event: Activity) -> URL? {
+        // The log can be edited, so never follow it to another file.
+        event.photo == event.photoFile ? folder.appending(path: event.photoFile) : nil
+    }
 
     func clear() {
         resolveRemovals(record: false)
@@ -614,7 +651,18 @@ private final class Snapshot: NSObject, AVCapturePhotoCaptureDelegate, @unchecke
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 
+    /// Keeps a device that connects over and over from writing the log each time.
+    private func saveSoon() {
+        guard laterSave == nil else { return }
+        laterSave = Task {
+            try? await Task.sleep(for: .milliseconds(500))
+            if !Task.isCancelled { save() }
+        }
+    }
+
     private func save() {
+        laterSave?.cancel()
+        laterSave = nil
         guard canSave else { return }
         do {
             try write(JSONEncoder().encode(state), to: file)
@@ -626,7 +674,8 @@ private final class Snapshot: NSObject, AVCapturePhotoCaptureDelegate, @unchecke
         // Photos live exactly as long as their entry.
         let kept = Set(state.events.compactMap(\.photo))
         let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
-        for url in files where url.pathExtension == "jpg" && !kept.contains(url.lastPathComponent) {
+        for url in files where url.pathExtension == "jpg" && !kept.contains(url.lastPathComponent)
+            && UUID(uuidString: url.deletingPathExtension().lastPathComponent) != nil {
             try? FileManager.default.removeItem(at: url)
         }
     }

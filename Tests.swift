@@ -271,7 +271,22 @@ import Foundation
         let old = #"{"events":[],"present":{},"asleep":false,"locked":false}"#
         precondition(try! JSONDecoder().decode(ActivityState.self, from: Data(old.utf8)).baseline == nil)
         for i in 0..<600 { log.add(Activity(time: t2 + 10 + Double(i), kind: .locked)) }
-        precondition(log.events.count == ActivityState.limit && log.events[0].time == t2 + 609)
+        precondition(log.events.count(where: { $0.kind == .locked }) == ActivityState.limit && log.events[0].time == t2 + 609)
+        // A device that keeps reconnecting only pushes out other device entries
+        let unlock = Activity(time: t2 + 700, kind: .unlocked)
+        log.add(unlock)
+        for i in 0..<600 {
+            log.connect(usb, at: t2 + 701 + Double(i))
+            log.disconnect(usb.key, at: t2 + 701.5 + Double(i))
+        }
+        precondition(log.events.contains(unlock) && log.events.count(where: { $0.name != nil }) == ActivityState.limit)
+        // A replaced log is mentioned, together with the devices found
+        var fresh = ActivityState()
+        fresh.begin(firstRun: true, asleep: false, locked: false, at: t1, note: "The previous log is missing")
+        fresh.reconcile(found: [usb.key: usb], complete: true, at: t1)
+        precondition(fresh.events[0].detail == "The previous log is missing. Already connected: SanDisk Ultra")
+        precondition(singleLine("a\nb\u{202E}c") == "abc")
+        precondition(singleLine("A" + String(repeating: "\u{301}", count: 500)).unicodeScalars.count == 80)
 
         // ntfy addresses
         precondition(Ntfy.endpoint(Ntfy.newTopic()) != nil && Ntfy.newTopic() != Ntfy.newTopic())
@@ -287,9 +302,9 @@ import Foundation
         precondition(pictured.httpBody == Data([1, 2]) && pictured.value(forHTTPHeaderField: "Filename") == "unlock.jpg")
         precondition(pictured.value(forHTTPHeaderField: "Message")?.allSatisfy(\.isASCII) == true)
         precondition(Ntfy.outcome(status: 200, body: Data(#"{"id":"x","event":"message"}"#.utf8)) == .sent)
-        precondition(Ntfy.outcome(status: 200, body: Data("<html>Sign in</html>".utf8)) == .rejected)
-        precondition(Ntfy.outcome(status: 302, body: Data()) == .rejected && Ntfy.outcome(status: 403, body: Data()) == .rejected)
-        precondition(Ntfy.outcome(status: 429, body: Data()) == .retry && Ntfy.outcome(status: 503, body: Data()) == .retry)
+        precondition(Ntfy.outcome(status: 200, body: Data("<html>Sign in</html>".utf8)) == .intercepted)
+        precondition(Ntfy.outcome(status: 302, body: Data()) == .intercepted && Ntfy.outcome(status: 403, body: Data()) == .rejected)
+        precondition(Ntfy.outcome(status: 429, body: Data()) == .busy && Ntfy.outcome(status: 503, body: Data()) == .busy)
 
         print("Offline tests passed")
         guard CommandLine.arguments.contains("--live") else { return }

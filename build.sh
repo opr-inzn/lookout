@@ -12,8 +12,8 @@ cat > "$app/Info.plist" <<'PLIST'
 <key>CFBundleName</key><string>Lookout</string>
 <key>CFBundleExecutable</key><string>Lookout</string>
 <key>CFBundleIdentifier</key><string>local.inzn.Lookout</string>
-<key>CFBundleVersion</key><string>6</string>
-<key>CFBundleShortVersionString</key><string>0.4.2</string>
+<key>CFBundleVersion</key><string>7</string>
+<key>CFBundleShortVersionString</key><string>0.4.3</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundleIconName</key><string>AppIcon</string>
@@ -24,6 +24,8 @@ cat > "$app/Info.plist" <<'PLIST'
 <key>SUFeedURL</key><string>https://github.com/opr-inzn/lookout/releases/latest/download/appcast.xml</string>
 <key>SUPublicEDKey</key><string>rQ95U3hqz0sn3FJvGIpKpKFUQmVKJm4YVfjoVd/uOFw=</string>
 <key>SURequireSignedFeed</key><true/>
+<key>SURequireFeedBundleIdentifier</key><true/>
+<key>SUAllowsPackageUpdates</key><false/>
 <key>SUVerifyUpdateBeforeExtraction</key><true/>
 <key>SUEnableAutomaticChecks</key><true/>
 <key>SUEnableSystemProfiling</key><false/>

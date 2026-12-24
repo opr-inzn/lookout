@@ -198,7 +198,7 @@ struct Reading: Codable, Equatable {
         let primary = primaryIPv4State()
         let useWiFi = !wifiDevice.isEmpty && (!wifiIP.isEmpty || primary == nil || primary?.interface == wifiDevice)
         let device = useWiFi ? wifiDevice : (primary?.interface ?? wifiDevice)
-        let name = useWiFi ? (wifi?.ssid() ?? "Wi-Fi") : interfaceLabel(device)
+        let name = useWiFi ? (wifi?.ssid().map(singleLine) ?? "Wi-Fi") : interfaceLabel(device)
         let signal = useWiFi ? (wifi?.rssiValue() ?? 0) : 0
         async let packet = device.isEmpty ? "" : command("ipconfig", "getpacket", device)
         async let ip = useWiFi ? wifiIP : (device.isEmpty ? "" : command("ipconfig", "getifaddr", device))

@@ -1,5 +1,15 @@
 import Foundation
 
+/// Text from devices and networks is untrusted, so keep it short and on one line.
+func singleLine(_ text: String) -> String {
+    let visible = text.unicodeScalars.filter {
+        !CharacterSet.controlCharacters.contains($0) && !CharacterSet.newlines.contains($0)
+    }
+    let trimmed = String(String.UnicodeScalarView(visible)).trimmingCharacters(in: .whitespaces)
+    // Counts scalars, because a single character can carry any number of combining marks.
+    return String(String.UnicodeScalarView(trimmed.unicodeScalars.prefix(80)))
+}
+
 func publicIP(_ s: String) -> Bool {
     guard !local(s) else { return false }
     var a = in_addr(), b = in6_addr()
@@ -14,14 +24,14 @@ func publicIP(_ s: String) -> Bool {
 
 actor Directory {
     static let shared = Directory()
-    private let session = URLSession(configuration: .ephemeral, delegate: ProbeDelegate(), delegateQueue: nil)
+    private let session = URLSession(configuration: .brief, delegate: ProbeDelegate(), delegateQueue: nil)
     var cache = [String:(Date,String)]()
 
     static func formatLabel(country: String, org: String?, isp: String?) -> String? {
-        let cleanCountry = country.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanCountry = singleLine(country)
         guard !cleanCountry.isEmpty else { return nil }
         let network = [org, isp]
-            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .compactMap { $0.map(singleLine) }
             .first { !$0.isEmpty } ?? "Unknown network"
         return cleanCountry + " · " + network
     }

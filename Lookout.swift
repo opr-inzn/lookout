@@ -187,6 +187,23 @@ private final class MenuPanel: NSPanel {
     }
     private let selection = SelectionBackground()
     private var observation: AnyCancellable?
+    private var quitTimer: Timer?
+
+    /// Quitting right after an unlock shouldn't swallow its alert.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard activity.isSending else { return .terminateNow }
+        let deadline = Date() + 5
+        let timer = Timer(timeInterval: 0.1, repeats: true) { _ in
+            MainActor.assumeIsolated {
+                guard !self.activity.isSending || Date() > deadline else { return }
+                self.quitTimer?.invalidate()
+                NSApp.reply(toApplicationShouldTerminate: true)
+            }
+        }
+        quitTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+        return .terminateLater
+    }
 
     func applicationWillTerminate(_ notification: Notification) { activity.stop() }
 
@@ -302,6 +319,17 @@ private final class MenuPanel: NSPanel {
     }
 }
 
+/// Read only by `PinnedHeader`, so scrolling doesn't rebuild the whole panel every frame.
+@MainActor @Observable private final class HeaderScroll {
+    var offset: CGFloat = 0
+}
+
+private struct PinnedHeader: ViewModifier {
+    let scroll: HeaderScroll
+    let inset: CGFloat
+    func body(content: Content) -> some View { content.offset(y: inset - scroll.offset) }
+}
+
 struct Panel: View {
     @ObservedObject var watch: Watch
     @ObservedObject var activity: ActivityLog
@@ -313,7 +341,7 @@ struct Panel: View {
     private let topInset: CGFloat = 16
     private let pinnedInset: CGFloat = 8
     private var tabOrigin: CGFloat { topInset + titleHeight + panelSpacing }
-    @State private var scrollOffset: CGFloat = 0
+    @State private var scroll = HeaderScroll()
     @State private var pageHeights: [Int: CGFloat] = [:]
     @State private var firstEntryHeight: CGFloat = 0
 
@@ -355,7 +383,7 @@ struct Panel: View {
                     let travel = max(0, geometry.contentSize.height - geometry.containerSize.height)
                     return min(tabOrigin - pinnedInset, travel, max(0, geometry.contentOffset.y))
                 } action: { _, offset in
-                    scrollOffset = offset
+                    scroll.offset = offset
                 }
                 .id(tab)
                 .overlay(alignment: .top) {
@@ -363,9 +391,9 @@ struct Panel: View {
                         titleRow.frame(height: titleHeight)
                         SectionPicker(selection: $tab, titles: tabs)
                     }
-                    .offset(y: topInset - scrollOffset)
+                    .modifier(PinnedHeader(scroll: scroll, inset: topInset))
                 }
-                .onChange(of: tab) { scrollOffset = 0 }
+                .onChange(of: tab) { scroll.offset = 0 }
                 Divider()
             }
             let checking = watch.busy || watch.checked == nil
@@ -835,6 +863,8 @@ private struct NtfySettings: View {
                 Button("Copy address") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(activity.topic, forType: .string)
+                    // Asks clipboard managers not to keep it.
+                    NSPasteboard.general.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
                 }
                 Button("Send test") { activity.testNotification() }.disabled(activity.testResult == "Sending…")
                 if let result = activity.testResult { Text(result).foregroundStyle(.secondary) }
