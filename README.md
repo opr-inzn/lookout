@@ -2,6 +2,8 @@
 
 A macOS menu bar app that compares Wi-Fi DNS settings, samples DNS responses and checks HTTPS certificates. It also logs connected devices, wakes and unlocks. The dot on the menu bar icon calls attention to a change, unexpected result or incomplete check.
 
+<img src="Screenshot.png" width="394" alt="Lookout’s DNS tab with example data. No anomalies detected, and the router handles DNS.">
+
 ## Using Checks
 
 Open **Checks** and expand a domain to compare the IPv4 and IPv6 answers from macOS, Google and Cloudflare. Expand an HTTPS check to inspect its certificate chain’s last certificate and SHA-256 fingerprint. Scroll down to see the settings captured on this Mac.
