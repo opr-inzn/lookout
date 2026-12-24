@@ -10,7 +10,7 @@ On a connection you independently trust, select **Save reference**. Lookout keep
 
 ## What Lookout observes
 
-- Every 15 seconds it reads active interface DHCP (Wi-Fi when connected, otherwise the primary IPv4 interface) and macOS resolver settings. It runs a full check at launch, on network changes (debounced), on manual refresh and roughly every five minutes.
+- Every 15 seconds it reads active interface DHCP (Wi-Fi when connected, otherwise the primary IPv4 interface) and macOS resolver settings. It runs a full check at launch, on network changes (debounced), when you click **Retry** after a failed check, and roughly every five minutes.
 - The full check uses `dig` for a random `.invalid` name, `ipv4only.arpa` and Akamai’s Whoami service. Because `dig` reads `/etc/resolv.conf` directly over plaintext DNS, it may bypass `mDNSResponder`, encrypted DNS profiles (DoH/DoT) and VPN split-DNS. Public resolver IPs are sent to IPwho.is over an ephemeral session for approximate location and organization. A RIPEstat link opens only on request.
 - It asks Google and Cloudflare over HTTPS about `one.one.one.one`, `dns.google` and `account.apple.com` (both `A` and `AAAA` records). The system comparison uses `dscacheutil` and may include cached results. Apple’s public addresses can vary by region within Apple/CDN prefixes. No browsing history is used.
 - It makes HTTPS HEAD requests to `account.apple.com` and `github.com` using macOS trust evaluation. An anchor change can be legitimate. A locally trusted interceptor may also pass these checks. All probes share the Mac’s network path.
@@ -36,7 +36,7 @@ These checks cover specific names and moments. They can miss selective intercept
 
 ## Updates
 
-Lookout uses [Sparkle](https://sparkle-project.org) to check this repository’s latest release once a day. GitHub sees your IP address and Lookout’s version when it does. No other information is sent. A new version appears next to the Lookout title and installs only when you choose to. Click **Check for Updates** next to the title to check yourself. Updates must be signed with Lookout’s key. The feed must be too, but if its signature keeps failing for 20 days, Sparkle offers updates without release notes. The update itself still has to be signed.
+Lookout uses [Sparkle](https://sparkle-project.org) to check this repository’s latest release once a day. GitHub sees your IP address and Lookout’s version when it does. No other information is sent. A new version appears next to the Lookout title and installs only when you choose to. Click the circular arrow at the bottom left to check yourself. Updates must be signed with Lookout’s key. The feed must be too, but if its signature keeps failing for 20 days, Sparkle offers updates without release notes. The update itself still has to be signed.
 
 To turn off automatic checks, run `defaults write local.inzn.Lookout SUEnableAutomaticChecks -bool false` and reopen Lookout.
 

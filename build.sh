@@ -12,8 +12,8 @@ cat > "$app/Info.plist" <<'PLIST'
 <key>CFBundleName</key><string>Lookout</string>
 <key>CFBundleExecutable</key><string>Lookout</string>
 <key>CFBundleIdentifier</key><string>local.inzn.Lookout</string>
-<key>CFBundleVersion</key><string>7</string>
-<key>CFBundleShortVersionString</key><string>0.4.3</string>
+<key>CFBundleVersion</key><string>8</string>
+<key>CFBundleShortVersionString</key><string>0.4.4</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundleIconName</key><string>AppIcon</string>

@@ -369,6 +369,8 @@ struct Panel: View {
                     VStack(spacing: panelSpacing) {
                         page
                     }
+                    // The header takes its width from the page, which is narrow while loading.
+                    .frame(maxWidth: .infinity)
                     .padding(.top, tabOrigin + SectionPicker.height + panelSpacing)
                     .padding(.bottom, tab == 3 ? 11 : panelSpacing)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { [tab] height in
@@ -396,21 +398,11 @@ struct Panel: View {
                 .onChange(of: tab) { scroll.offset = 0 }
                 Divider()
             }
-            let checking = watch.busy || watch.checked == nil
             HStack {
-                Button {
-                    guard !checking else { return }
-                    watch.refresh(force: true)
-                    copied = ""
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .symbolEffect(.rotate.clockwise, options: .repeat(.continuous), isActive: checking)
-                        .offset(y: -1)
+                Button { updates.check() } label: {
+                    Image(systemName: "arrow.clockwise").offset(y: -1)
                 }
-                .allowsHitTesting(!checking)
-                .keyboardShortcut("r")
-                .help("Refresh DNS checks").accessibilityLabel("Refresh DNS checks")
-                if checking { Text("Checking…").foregroundStyle(.secondary) } else if let date = watch.audit?.date { Text(date,style: .time).foregroundStyle(.secondary).monospacedDigit() }
+                .help("Check for Updates").accessibilityLabel("Check for Updates")
                 Spacer()
                 Toggle(isOn: Binding(get: { watch.login == .enabled }, set: { watch.setLogin($0) })) {
                     Text("Open at Login").font(.subheadline)
@@ -445,7 +437,6 @@ struct Panel: View {
                 } else {
                     Text(updates.version).font(.callout).monospacedDigit().foregroundStyle(.secondary).fixedSize()
                         .accessibilityLabel("Version \(updates.version)")
-                    Button("Check for Updates") { updates.check() }.controlSize(.small).fixedSize()
                 }
                 Spacer()
                 if let r = watch.current {
@@ -539,7 +530,7 @@ struct Panel: View {
                 if activity.camera == .restricted {
                     Text("Camera access is restricted on this Mac.").font(.callout).foregroundStyle(.orange)
                 } else {
-                    Button("Allow camera access…") { activity.requestCamera() }.controlSize(.small)
+                    Button("Allow camera access") { activity.requestCamera() }.controlSize(.small)
                 }
             }
             Toggle(isOn: Binding(get: { activity.notifies }, set: { activity.setNotifies($0) })) {
