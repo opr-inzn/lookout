@@ -399,10 +399,16 @@ struct Panel: View {
                 Divider()
             }
             HStack {
-                Button { updates.check() } label: {
-                    Image(systemName: "arrow.clockwise").offset(y: -1)
+                if let version = updates.available {
+                    Button("Update") { updates.check() }
+                        .buttonStyle(.borderedProminent).tint(violet).fixedSize()
+                        .help("Update to \(version)")
+                } else {
+                    Button { updates.check() } label: {
+                        Image(systemName: "arrow.clockwise").offset(y: -1)
+                    }
+                    .help("Check for Updates").accessibilityLabel("Check for Updates")
                 }
-                .help("Check for Updates").accessibilityLabel("Check for Updates")
                 Spacer()
                 Toggle(isOn: Binding(get: { watch.login == .enabled }, set: { watch.setLogin($0) })) {
                     Text("Open at Login").font(.subheadline)
@@ -431,13 +437,8 @@ struct Panel: View {
                 .foregroundStyle(violet)
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text("Lookout").font(.system(size: 17,weight: .semibold))
-                if let version = updates.available {
-                    Button("Update to \(version)") { updates.check() }
-                        .buttonStyle(.borderedProminent).controlSize(.small).tint(violet)
-                } else {
-                    Text(updates.version).font(.callout).monospacedDigit().foregroundStyle(.secondary).fixedSize()
-                        .accessibilityLabel("Version \(updates.version)")
-                }
+                Text(updates.version).font(.callout).monospacedDigit().foregroundStyle(.secondary).fixedSize()
+                    .accessibilityLabel("Version \(updates.version)")
                 Spacer()
                 if let r = watch.current {
                     let network = [r.name,r.device].filter { !$0.isEmpty }.joined(separator: " · ")
