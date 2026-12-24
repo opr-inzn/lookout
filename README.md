@@ -38,7 +38,7 @@ These checks cover specific names and moments. They can miss selective intercept
 
 ## Updates
 
-Lookout uses [Sparkle](https://sparkle-project.org) to check this repository’s latest release once a day. GitHub sees your IP address and Lookout’s version when it does. No other information is sent. Click the circular arrow at the bottom left to check yourself. When there is a new version, an update button takes the arrow’s place. It installs only when you choose to. Updates must be signed with Lookout’s key. The feed must be too, but if its signature keeps failing for 20 days, Sparkle offers updates without release notes. The update itself still has to be signed.
+Lookout uses [Sparkle](https://sparkle-project.org) to check this repository’s latest release once a day. GitHub sees your IP address and Lookout’s version when it does. No other information is sent. Click the circular arrow at the bottom left to check yourself. When there is a new version, an update button takes the arrow’s place. It installs only when you choose to. If an even newer version comes out before you install, checking again offers that one instead, even if you’ve already downloaded the older one. Updates must be signed with Lookout’s key. The feed must be too, but if its signature keeps failing for 20 days, Sparkle offers updates without release notes. The update itself still has to be signed.
 
 To turn off automatic checks, run `defaults write local.inzn.Lookout SUEnableAutomaticChecks -bool false` and reopen Lookout.
 
