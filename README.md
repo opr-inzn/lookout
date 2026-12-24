@@ -67,3 +67,7 @@ Raise both version numbers in `build.sh`, commit and push `main`, then run the f
 ```
 
 It runs the offline tests, builds, notarizes and publishes a GitHub release tagged with the version. Without a notes file, it lists the commits since the last release. Set `NOTARY_KEYCHAIN` if the notary profile isn’t in the default keychain.
+
+## License
+
+[MIT](LICENSE)
