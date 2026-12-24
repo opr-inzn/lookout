@@ -57,3 +57,13 @@ Set `SIGN_IDENTITY` to a Developer ID Application identity and `NOTARY_PROFILE` 
 ```
 
 The signed build uses the hardened runtime and a secure timestamp, targets macOS 26.0+ as a universal (`arm64` + `x86_64`) binary and includes an app icon. The release script submits `Lookout.app` to Apple, staples and validates the ticket, checks Gatekeeper and packages the stapled app in `.build/Lookout.zip`.
+
+### Publish on GitHub
+
+Raise both version numbers in `build.sh`, commit and push `main`, then run the following with the same variables exported.
+
+```sh
+./release.sh [notes.md]
+```
+
+It runs the offline tests, builds, notarizes and publishes a GitHub release tagged with the version. Without a notes file, it lists the commits since the last release. Set `NOTARY_KEYCHAIN` if the notary profile isn’t in the default keychain.
