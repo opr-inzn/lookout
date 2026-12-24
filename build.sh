@@ -18,7 +18,7 @@ cat > "$app/Info.plist" <<'PLIST'
 <key>CFBundleIconName</key><string>AppIcon</string>
 <key>LSMinimumSystemVersion</key><string>26.0</string>
 <key>LSUIElement</key><true/>
-<key>NSCameraUsageDescription</key><string>Lookout takes a photo when your Mac is unlocked, and keeps it on this Mac.</string>
+<key>NSCameraUsageDescription</key><string>Lookout takes a photo when your Mac is unlocked. It stays on this Mac unless you choose to send it with ntfy.</string>
 <key>NSCameraUseContinuityCameraDeviceType</key><true/>
 </dict></plist>
 PLIST

@@ -325,6 +325,7 @@ private final class Snapshot: NSObject, AVCapturePhotoCaptureDelegate, @unchecke
     @Published private(set) var saveError: String?
     @Published private(set) var monitorError: String?
     @Published private(set) var notifies = UserDefaults.standard.bool(forKey: "unlockNotify")
+    @Published private(set) var sendsPhoto = UserDefaults.standard.bool(forKey: "unlockNotifyPhoto")
     @Published private(set) var topic = UserDefaults.standard.string(forKey: "unlockTopic") ?? ""
     @Published private(set) var testResult: String?
     private let folder: URL
@@ -333,7 +334,7 @@ private final class Snapshot: NSObject, AVCapturePhotoCaptureDelegate, @unchecke
     private var startupRemovals = [(device: Device, time: Date)]()
     private var removals = [String: Task<Void, Never>]()
     private var sends = [UUID: Task<Void, Never>]()
-    private var shot: Task<Void, Never>?
+    private var shot: Task<Data?, Never>?
     private var firstRun = true
     private var canSave = true
     private var sleeping = false
@@ -485,18 +486,20 @@ private final class Snapshot: NSObject, AVCapturePhotoCaptureDelegate, @unchecke
         guard let event = state.session(kind, at: time) else { return }
         save()
         guard kind == .unlocked else { return }
-        if notifies { notify(event) }
-        if photos { photograph(event.id) }
+        let photo = photos ? photograph(event.id) : nil
+        if notifies { notify(event, photo: sendsPhoto ? photo : nil) }
     }
 
-    private func notify(_ event: Activity) {
+    private func notify(_ event: Activity, photo: Task<Data?, Never>?) {
         let url = Ntfy.endpoint(topic)
         sends[event.id] = Task {
             var sent = false
+            let image = await photo?.value
+            guard !Task.isCancelled else { return }
             // Delivery can be delayed while offline, so the message carries the time of the unlock.
             if let url {
                 sent = await Ntfy.send("Mac unlocked", "Unlocked at " + event.time.formatted(date: .abbreviated, time: .standard),
-                                       to: url, retryFor: 3600)
+                                       photo: image, to: url, retryFor: 3600)
             }
             guard !Task.isCancelled else { return }
             sends[event.id] = nil
@@ -516,6 +519,12 @@ private final class Snapshot: NSObject, AVCapturePhotoCaptureDelegate, @unchecke
         if !enabled { cancelSends() }
         notifies = enabled
         UserDefaults.standard.set(enabled, forKey: "unlockNotify")
+    }
+
+    func setSendsPhoto(_ enabled: Bool) {
+        if !enabled { cancelSends() }
+        sendsPhoto = enabled
+        UserDefaults.standard.set(enabled, forKey: "unlockNotifyPhoto")
     }
 
     func setTopic(_ text: String) {
@@ -538,18 +547,20 @@ private final class Snapshot: NSObject, AVCapturePhotoCaptureDelegate, @unchecke
     /// False once the switch is off or the entry was cleared.
     private func wantsPhoto(_ id: UUID) -> Bool { photos && state.events.contains { $0.id == id } }
 
-    private func photograph(_ id: UUID) {
+    private func photograph(_ id: UUID) -> Task<Data?, Never> {
         let previous = shot
-        shot = Task {
-            await previous?.value
-            guard wantsPhoto(id) else { return }
+        let task = Task { () -> Data? in
+            _ = await previous?.value
+            guard wantsPhoto(id) else { return nil }
             refreshCamera()
             var name: String?
             var problem: String?
+            var image: Data?
             if camera != .authorized {
                 problem = "No photo – camera access is off"
             } else if let data = await Snapshot().take() {
-                guard wantsPhoto(id) else { return }
+                guard wantsPhoto(id) else { return nil }
+                image = data
                 let file = id.uuidString + ".jpg"
                 do {
                     try write(data, to: folder.appending(path: file))
@@ -558,11 +569,14 @@ private final class Snapshot: NSObject, AVCapturePhotoCaptureDelegate, @unchecke
             } else {
                 problem = "No photo – camera unavailable"
             }
-            guard let index = state.events.firstIndex(where: { $0.id == id }) else { return }
+            guard let index = state.events.firstIndex(where: { $0.id == id }) else { return nil }
             state.events[index].photo = name
             state.events[index].photoError = problem
             save()
+            return image
         }
+        shot = task
+        return task
     }
 
     func setPhotos(_ enabled: Bool) {

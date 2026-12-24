@@ -508,6 +508,12 @@ struct Panel: View {
                 Text("Send an ntfy notification on unlock").frame(maxWidth: .infinity, alignment: .leading)
             }.toggleStyle(.switch).controlSize(.small).tint(violet)
             if activity.notifies {
+                if activity.photos {
+                    Toggle(isOn: Binding(get: { activity.sendsPhoto }, set: { activity.setSendsPhoto($0) })) {
+                        Text("Include the photo").frame(maxWidth: .infinity, alignment: .leading)
+                    }.toggleStyle(.switch).controlSize(.small).tint(violet)
+                        .help("The ntfy server stores the photo for a while. Anyone who knows the topic can see it.")
+                }
                 NtfySettings(activity: activity, draft: activity.topic)
             }
             if let error = activity.monitorError {

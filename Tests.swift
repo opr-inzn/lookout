@@ -280,6 +280,12 @@ import Foundation
             precondition(Ntfy.endpoint(bad) == nil)
         }
 
+        let target = Ntfy.endpoint("https://ntfy.sh/topic")!
+        let plain = Ntfy.request("Mac unlocked", "At 5:43\u{202F}PM", photo: nil, to: target)
+        precondition(plain.httpBody == Data("At 5:43\u{202F}PM".utf8) && plain.value(forHTTPHeaderField: "Filename") == nil)
+        let pictured = Ntfy.request("Mac unlocked", "At 5:43\u{202F}PM", photo: Data([1, 2]), to: target)
+        precondition(pictured.httpBody == Data([1, 2]) && pictured.value(forHTTPHeaderField: "Filename") == "unlock.jpg")
+        precondition(pictured.value(forHTTPHeaderField: "Message")?.allSatisfy(\.isASCII) == true)
         precondition(Ntfy.outcome(status: 200, body: Data(#"{"id":"x","event":"message"}"#.utf8)) == .sent)
         precondition(Ntfy.outcome(status: 200, body: Data("<html>Sign in</html>".utf8)) == .rejected)
         precondition(Ntfy.outcome(status: 302, body: Data()) == .rejected && Ntfy.outcome(status: 403, body: Data()) == .rejected)
