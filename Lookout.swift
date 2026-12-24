@@ -415,13 +415,14 @@ struct Panel: View {
                     Button("Update to \(version)") { updates.check() }
                         .buttonStyle(.borderedProminent).controlSize(.small).tint(violet)
                 } else {
-                    Button(updates.version) { updates.check() }
-                        .buttonStyle(.plain).font(.callout).monospacedDigit().foregroundStyle(.secondary)
-                        .help("Check for updates").accessibilityLabel("Version \(updates.version), check for updates")
+                    Text(updates.version).font(.callout).monospacedDigit().foregroundStyle(.secondary).fixedSize()
+                        .accessibilityLabel("Version \(updates.version)")
+                    Button("Check for Updates") { updates.check() }.controlSize(.small).fixedSize()
                 }
                 Spacer()
                 if let r = watch.current {
-                    Text([r.name,r.device].filter { !$0.isEmpty }.joined(separator: " · ")).lineLimit(1).foregroundStyle(.secondary)
+                    let network = [r.name,r.device].filter { !$0.isEmpty }.joined(separator: " · ")
+                    Text(network).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary).help(network)
                 }
             }
         }
