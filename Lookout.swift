@@ -538,7 +538,7 @@ struct Panel: View {
             }.toggleStyle(.switch).controlSize(.small).tint(violet)
                 .help("Includes the photo if photos are on. The ntfy server stores it for a while, and anyone who knows the topic can see it.")
             if activity.notifies {
-                NtfySettings(activity: activity, draft: activity.topic)
+                NtfySettings(activity: activity, draft: Ntfy.displayName(activity.topic))
             }
             if let error = activity.monitorError {
                 Text(error).font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
@@ -838,22 +838,22 @@ private struct NtfySettings: View {
 
     private func save() {
         guard let url = Ntfy.endpoint(draft) else { return }
-        draft = url.absoluteString
-        activity.setTopic(draft)
+        activity.setTopic(url.absoluteString)
+        draft = Ntfy.displayName(activity.topic)
     }
 
     var body: some View {
-        let valid = Ntfy.endpoint(draft) != nil
-        TextField("https://ntfy.sh/topic", text: $draft).onSubmit(save)
-            .textFieldStyle(.roundedBorder).font(.system(.caption, design: .monospaced)).accessibilityLabel("ntfy topic address")
+        let valid = Ntfy.endpoint(draft) != nil, saved = Ntfy.displayName(activity.topic)
+        TextField("Topic name", text: $draft).onSubmit(save)
+            .textFieldStyle(.roundedBorder).font(.system(.caption, design: .monospaced)).accessibilityLabel("ntfy topic")
         HStack {
-            if draft != activity.topic {
+            if draft != saved {
                 Button("Save", action: save).disabled(!valid)
-                Button("Revert") { draft = activity.topic }
+                Button("Revert") { draft = saved }
             } else {
-                Button("Copy address") {
+                Button("Copy topic") {
                     NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(activity.topic, forType: .string)
+                    NSPasteboard.general.setString(Ntfy.topicName(activity.topic), forType: .string)
                     // Asks clipboard managers not to keep it.
                     NSPasteboard.general.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
                 }
@@ -862,7 +862,7 @@ private struct NtfySettings: View {
             }
         }.controlSize(.small)
         if !valid {
-            Text("Enter an https address with one topic name.").font(.callout).foregroundStyle(.orange)
+            Text("Enter a topic name, or an https address with one topic name.").font(.callout).foregroundStyle(.orange)
         }
     }
 }

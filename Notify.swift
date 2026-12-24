@@ -9,9 +9,20 @@ enum Ntfy {
         return "https://ntfy.sh/lookout-" + String((0..<24).map { _ in letters.randomElement()! })
     }
 
-    /// Accepts an HTTPS server followed by a single topic name.
+    /// The ntfy app subscribes by topic name and rejects a full address. It asks for other servers separately.
+    static func topicName(_ address: String) -> String { endpoint(address)?.lastPathComponent ?? address }
+
+    /// Hides the default server. Other servers keep the full address, so it's clear where alerts go.
+    static func displayName(_ address: String) -> String {
+        let server = "https://ntfy.sh/"
+        return address.hasPrefix(server) ? String(address.dropFirst(server.count)) : address
+    }
+
+    /// Accepts a topic name on ntfy.sh, or an HTTPS server followed by a single topic name.
     static func endpoint(_ text: String) -> URL? {
-        guard let parts = URLComponents(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
+        var address = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if address.range(of: "^[A-Za-z0-9_-]{1,64}$", options: .regularExpression) != nil { address = "https://ntfy.sh/" + address }
+        guard let parts = URLComponents(string: address),
               parts.scheme?.lowercased() == "https", parts.host?.isEmpty == false,
               parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil,
               parts.path.range(of: "^/[A-Za-z0-9_-]{1,64}$", options: .regularExpression) != nil else { return nil }

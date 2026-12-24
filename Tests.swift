@@ -291,9 +291,14 @@ import Foundation
         // ntfy addresses
         precondition(Ntfy.endpoint(Ntfy.newTopic()) != nil && Ntfy.newTopic() != Ntfy.newTopic())
         precondition(Ntfy.endpoint(" https://push.example.com:8443/my_topic\n") != nil)
-        for bad in ["", "topic", "http://ntfy.sh/topic", "https://ntfy.sh/", "https://ntfy.sh/a/b", "https://u:p@ntfy.sh/a", "https://ntfy.sh/a?b=c"] {
+        for bad in ["", "two words", "ntfy.sh/topic", "http://ntfy.sh/topic", "https://ntfy.sh/", "https://ntfy.sh/a/b", "https://u:p@ntfy.sh/a", "https://ntfy.sh/a?b=c"] {
             precondition(Ntfy.endpoint(bad) == nil)
         }
+
+        precondition(Ntfy.endpoint(" my_topic\n")?.absoluteString == "https://ntfy.sh/my_topic")
+        precondition(Ntfy.displayName("https://ntfy.sh/topic") == "topic")
+        precondition(Ntfy.topicName("https://ntfy.sh/topic") == "topic" && Ntfy.topicName("https://push.example.com:8443/topic") == "topic")
+        precondition(Ntfy.displayName("https://push.example.com/topic") == "https://push.example.com/topic")
 
         let target = Ntfy.endpoint("https://ntfy.sh/topic")!
         let plain = Ntfy.request("Mac unlocked", "At 5:43\u{202F}PM", photo: nil, to: target)
