@@ -325,7 +325,6 @@ private final class Snapshot: NSObject, AVCapturePhotoCaptureDelegate, @unchecke
     @Published private(set) var saveError: String?
     @Published private(set) var monitorError: String?
     @Published private(set) var notifies = UserDefaults.standard.bool(forKey: "unlockNotify")
-    @Published private(set) var sendsPhoto = UserDefaults.standard.bool(forKey: "unlockNotifyPhoto")
     @Published private(set) var topic = UserDefaults.standard.string(forKey: "unlockTopic") ?? ""
     @Published private(set) var testResult: String?
     private let folder: URL
@@ -487,7 +486,7 @@ private final class Snapshot: NSObject, AVCapturePhotoCaptureDelegate, @unchecke
         save()
         guard kind == .unlocked else { return }
         let photo = photos ? photograph(event.id) : nil
-        if notifies { notify(event, photo: sendsPhoto ? photo : nil) }
+        if notifies { notify(event, photo: photo) }
     }
 
     private func notify(_ event: Activity, photo: Task<Data?, Never>?) {
@@ -519,12 +518,6 @@ private final class Snapshot: NSObject, AVCapturePhotoCaptureDelegate, @unchecke
         if !enabled { cancelSends() }
         notifies = enabled
         UserDefaults.standard.set(enabled, forKey: "unlockNotify")
-    }
-
-    func setSendsPhoto(_ enabled: Bool) {
-        if !enabled { cancelSends() }
-        sendsPhoto = enabled
-        UserDefaults.standard.set(enabled, forKey: "unlockNotifyPhoto")
     }
 
     func setTopic(_ text: String) {
@@ -580,6 +573,8 @@ private final class Snapshot: NSObject, AVCapturePhotoCaptureDelegate, @unchecke
     }
 
     func setPhotos(_ enabled: Bool) {
+        // A waiting alert may still hold a photo.
+        if !enabled { cancelSends() }
         photos = enabled
         UserDefaults.standard.set(enabled, forKey: "activityPhotos")
         if enabled { requestCamera() }

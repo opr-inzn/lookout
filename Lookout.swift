@@ -395,10 +395,6 @@ struct Panel: View {
                             Button("Cancel", role: .cancel) {}
                         }
                 }
-                if tab == 4 {
-                    Button("Read") { activity.clear() }.disabled(!activity.canClear)
-                        .help("Mark everything as read. This clears the log and deletes its photos.")
-                }
                 Button("Quit") { NSApp.terminate(nil) }.keyboardShortcut("q")
             }.controlSize(.small)
                 .padding(.top, tab == 3 ? -3 : 0)
@@ -413,18 +409,20 @@ struct Panel: View {
         HStack(spacing: 6) {
             Image(nsImage: MenuIcon.normal).renderingMode(.template).resizable().frame(width: 25, height: 22.5)
                 .foregroundStyle(violet)
-            Text("Lookout").font(.system(size: 17,weight: .semibold))
-            if let version = updates.available {
-                Button("Update to \(version)") { updates.check() }
-                    .buttonStyle(.borderedProminent).controlSize(.small).tint(violet)
-            } else {
-                Button(updates.version) { updates.check() }
-                    .buttonStyle(.plain).font(.callout).monospacedDigit().foregroundStyle(.secondary)
-                    .help("Check for updates").accessibilityLabel("Version \(updates.version), check for updates")
-            }
-            Spacer()
-            if let r = watch.current {
-                Text([r.name,r.device].filter { !$0.isEmpty }.joined(separator: " · ")).lineLimit(1).foregroundStyle(.secondary)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("Lookout").font(.system(size: 17,weight: .semibold))
+                if let version = updates.available {
+                    Button("Update to \(version)") { updates.check() }
+                        .buttonStyle(.borderedProminent).controlSize(.small).tint(violet)
+                } else {
+                    Button(updates.version) { updates.check() }
+                        .buttonStyle(.plain).font(.callout).monospacedDigit().foregroundStyle(.secondary)
+                        .help("Check for updates").accessibilityLabel("Version \(updates.version), check for updates")
+                }
+                Spacer()
+                if let r = watch.current {
+                    Text([r.name,r.device].filter { !$0.isEmpty }.joined(separator: " · ")).lineLimit(1).foregroundStyle(.secondary)
+                }
             }
         }
     }
@@ -518,13 +516,8 @@ struct Panel: View {
             Toggle(isOn: Binding(get: { activity.notifies }, set: { activity.setNotifies($0) })) {
                 Text("Send an ntfy notification on unlock").frame(maxWidth: .infinity, alignment: .leading)
             }.toggleStyle(.switch).controlSize(.small).tint(violet)
+                .help("Includes the photo if photos are on. The ntfy server stores it for a while, and anyone who knows the topic can see it.")
             if activity.notifies {
-                if activity.photos {
-                    Toggle(isOn: Binding(get: { activity.sendsPhoto }, set: { activity.setSendsPhoto($0) })) {
-                        Text("Include the photo").frame(maxWidth: .infinity, alignment: .leading)
-                    }.toggleStyle(.switch).controlSize(.small).tint(violet)
-                        .help("The ntfy server stores the photo for a while. Anyone who knows the topic can see it.")
-                }
                 NtfySettings(activity: activity, draft: activity.topic)
             }
             if let error = activity.monitorError {
@@ -535,6 +528,13 @@ struct Panel: View {
             }
             Divider()
             let events = activity.state.events
+            let unread = events.count { $0.kind != .cleared }
+            HStack(alignment: .firstTextBaseline) {
+                Text(unread == 0 ? "Nothing new" : "\(unread) new").font(.headline).monospacedDigit()
+                Spacer()
+                Button("Mark as Read") { activity.clear() }.controlSize(.small).disabled(!activity.canClear)
+                    .help("Clears the log and deletes its photos.")
+            }
             if events.isEmpty { Text("Starting…").foregroundStyle(.secondary) }
             ForEach(events.prefix(shownActivity)) { event in
                 ActivityRow(event: event, photo: activity.photoURL(event), violet: violet)
