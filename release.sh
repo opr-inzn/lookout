@@ -50,6 +50,8 @@ printf '%s\n' "$notes" > "$feed/Lookout-$version.md"
 grep -q 'sparkle:edSignature=' "$feed/appcast.xml" || fail "The update isn’t signed"
 grep -q '<!-- sparkle-signatures:' "$feed/appcast.xml" || fail "The update feed isn’t signed"
 grep -q '<sparkle:bundleIdentifier>local.inzn.Lookout<' "$feed/appcast.xml" || fail "The update feed doesn’t name Lookout"
+# Keeps the update from being offered to Intel Macs that still run 0.4.7 or earlier.
+grep -q '<sparkle:hardwareRequirements>arm64<' "$feed/appcast.xml" || fail "The update feed doesn’t require Apple silicon"
 [[ -z "$(git status --porcelain)" && "$(git rev-parse HEAD)" == "$commit" ]] || fail "The repository changed during the build"
 gh release create "$tag" "$archive" "$feed/appcast.xml" --target "$commit" --title "Lookout $version" --notes "$notes"
 git fetch --quiet --tags origin

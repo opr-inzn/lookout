@@ -1,6 +1,6 @@
 # Lookout
 
-A macOS menu bar app that compares Wi-Fi DNS settings, samples DNS responses and checks HTTPS certificates. It also logs connected devices, wakes and unlocks. The dot on the menu bar icon calls attention to a change, unexpected result or incomplete check.
+A macOS menu bar app that compares Wi-Fi DNS settings, samples DNS responses and checks HTTPS certificates. It also logs connected devices, wakes and unlocks. Requires macOS 26 or later on a Mac with Apple silicon. The dot on the menu bar icon calls attention to a change, unexpected result or incomplete check.
 
 <img src="Screenshot.png" width="394" alt="Lookout’s DNS tab with example data. No anomalies detected, and the router handles DNS.">
 
@@ -44,7 +44,7 @@ To turn off automatic checks, run `defaults write local.inzn.Lookout SUEnableAut
 
 ## Build and test
 
-On macOS 26 or later with Xcode command line tools, use an ad hoc build for development.
+On a Mac with Apple silicon, macOS 26 or later and Xcode command line tools, use an ad hoc build for development.
 
 ```sh
 ./build.sh
@@ -65,7 +65,7 @@ Set `SIGN_IDENTITY` to a Developer ID Application identity and `NOTARY_PROFILE` 
 ./notarize.sh
 ```
 
-The signed build uses the hardened runtime and a secure timestamp, targets macOS 26.0+ as a universal (`arm64` + `x86_64`) binary and includes an app icon. The release script submits `Lookout.app` to Apple, staples and validates the ticket, checks Gatekeeper and packages the stapled app in `.build/Lookout.zip`.
+The signed build uses the hardened runtime and a secure timestamp, targets macOS 26.0+ on Apple silicon (`arm64`) and includes an app icon. The release script submits `Lookout.app` to Apple, staples and validates the ticket, checks Gatekeeper and packages the stapled app in `.build/Lookout.zip`.
 
 ### Publish on GitHub
 

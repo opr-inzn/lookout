@@ -12,8 +12,8 @@ cat > "$app/Info.plist" <<'PLIST'
 <key>CFBundleName</key><string>Lookout</string>
 <key>CFBundleExecutable</key><string>Lookout</string>
 <key>CFBundleIdentifier</key><string>local.inzn.Lookout</string>
-<key>CFBundleVersion</key><string>11</string>
-<key>CFBundleShortVersionString</key><string>0.4.7</string>
+<key>CFBundleVersion</key><string>12</string>
+<key>CFBundleShortVersionString</key><string>0.4.8</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundleIconName</key><string>AppIcon</string>
@@ -38,17 +38,11 @@ xcrun actool "$PWD/AppIcon.icon" --compile "$app/Resources" \
     --output-partial-info-plist "$stage/icon.plist" >/dev/null
 
 sources=(Network.swift Audit.swift Checks.swift Notify.swift Activity.swift Updates.swift MenuIcon.swift Lookout.swift)
-compile() {
-    swiftc -O -strict-concurrency=complete -target "$1-apple-macosx26.0" -F "$sparkle" \
-        -Xlinker -rpath -Xlinker @executable_path/../Frameworks "${sources[@]}" -o "$stage/Lookout-$1"
-}
-compile arm64 & arm=$!
-compile x86_64
-wait "$arm"
-lipo -create "$stage/Lookout-arm64" "$stage/Lookout-x86_64" -output "$app/MacOS/Lookout"
+swiftc -O -strict-concurrency=complete -target arm64-apple-macosx26.0 -F "$sparkle" \
+    -Xlinker -rpath -Xlinker @executable_path/../Frameworks "${sources[@]}" -o "$app/MacOS/Lookout"
 
 framework="$app/Frameworks/Sparkle.framework"
-ditto "$sparkle/Sparkle.framework" "$framework"
+ditto --arch arm64 "$sparkle/Sparkle.framework" "$framework"
 # Only sandboxed apps need the XPC services.
 rm -rf "${framework:?}/XPCServices" "${framework:?}/Versions/B/XPCServices"
 cp "$sparkle/LICENSE" "$app/Resources/Sparkle-LICENSE.txt"
