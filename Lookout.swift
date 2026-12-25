@@ -928,6 +928,11 @@ private struct ActivityRow: View {
     }
 }
 
+/// Unlike `.plain`, doesn't dim the label while it's pressed.
+private struct SteadyButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { configuration.label }
+}
+
 private struct SectionPicker: View {
     static let height: CGFloat = 35
     @Binding var selection: Int
@@ -945,7 +950,7 @@ private struct SectionPicker: View {
                         .frame(maxWidth: .infinity).frame(height: Self.height - 6)
                         .contentShape(Capsule())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(SteadyButtonStyle())
                 .accessibilityAddTraits(selection == i ? .isSelected : [])
                 .onHover { inside in
                     if inside { hovered = i } else if hovered == i { hovered = nil }
