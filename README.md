@@ -75,7 +75,9 @@ Raise both version numbers in `build.sh`, commit and push `main`, then run the f
 ./release.sh [notes.md]
 ```
 
-It runs the offline tests, builds, notarizes and publishes a GitHub release tagged with the version, including the signed `appcast.xml` that installed copies read. The private update key is in the login keychain under the `lookout` account. Keep a backup, because installed copies can’t be updated without it. Without a notes file, it lists the commits since the last release. Set `NOTARY_KEYCHAIN` if the notary profile isn’t in the default keychain.
+It runs the offline tests, builds, notarizes and publishes a GitHub release tagged with the version, including the signed `appcast.xml` that installed copies read. The private update key is in the login keychain under the `lookout` account. Keep a backup, because installed copies can’t be updated without it. Without a notes file, it lists the commits since the last release. To replace the latest release without a new version, raise only `CFBundleVersion`, commit and push, then run `./release.sh --replace [notes.md]`. It swaps the files, moves the tag to the new commit and keeps the current notes unless you pass a file. Installed copies are offered the higher build.
+
+Set `NOTARY_KEYCHAIN` if the notary profile isn’t in the default keychain.
 
 ## License
 

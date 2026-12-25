@@ -1,7 +1,11 @@
 #!/bin/bash
 # Tests, builds, notarizes and publishes the version set in build.sh as a GitHub release.
-# Usage: ./release.sh [notes.md]
+# Usage: ./release.sh [--replace] [notes.md]
+# --replace swaps the files of the latest release for a higher build of the same version.
 set -euo pipefail
+replace=0
+if [[ "${1:-}" == --replace ]]; then replace=1; shift; fi
+if [[ $# -gt 1 || "${1:-}" == -* ]]; then echo "Usage: ./release.sh [--replace] [notes.md]" >&2; exit 1; fi
 notes=""
 if [[ $# -gt 0 ]]; then notes=$(cat "$1"); fi
 cd "$(dirname "$0")"
@@ -10,16 +14,27 @@ cd "$(dirname "$0")"
 fail() { echo "$1" >&2; exit 1; }
 
 version=$(sed -n 's:.*<key>CFBundleShortVersionString</key><string>\(.*\)</string>.*:\1:p' build.sh)
+build=$(sed -n 's:.*<key>CFBundleVersion</key><string>\(.*\)</string>.*:\1:p' build.sh)
 tag="v$version"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "No version found in build.sh"
+[[ "$build" =~ ^[1-9][0-9]*$ ]] || fail "No build number found in build.sh"
 [[ "$(git branch --show-current)" == main ]] || fail "Release from main"
 [[ -z "$(git status --porcelain)" ]] || fail "Commit or stash your changes first"
 git fetch --quiet --tags origin
 commit=$(git rev-parse HEAD)
 [[ "$commit" == "$(git rev-parse origin/main)" ]] || fail "Push or pull first, main differs from origin/main"
-[[ -z "$(git tag --list "$tag")" ]] || fail "$tag already exists. Raise both versions in build.sh"
-previous=$(git describe --tags --abbrev=0 2>/dev/null || true)
-[[ -n "$notes" ]] || notes=$(git log --reverse --format='- %s' ${previous:+"$previous.."}HEAD)
+if [[ $replace == 1 ]]; then
+    [[ "$(gh release view --json tagName --jq .tagName)" == "$tag" ]] || fail "$tag isn’t the latest release, so it can’t be replaced"
+    # Installed copies only see a new build of the same version if its number is higher.
+    published=$(git show "$tag:build.sh" | sed -n 's:.*<key>CFBundleVersion</key><string>\(.*\)</string>.*:\1:p')
+    [[ "$published" =~ ^[1-9][0-9]*$ ]] || fail "No build number found in $tag"
+    (( build > published )) || fail "$tag is already build $published. Raise CFBundleVersion in build.sh"
+    [[ -n "$notes" ]] || notes=$(gh release view "$tag" --json body --jq .body)
+else
+    [[ -z "$(git tag --list "$tag")" ]] || fail "$tag already exists. Raise both versions in build.sh, or only the build number and use --replace"
+    previous=$(git describe --tags --abbrev=0 2>/dev/null || true)
+    [[ -n "$notes" ]] || notes=$(git log --reverse --format='- %s' ${previous:+"$previous.."}HEAD)
+fi
 
 # Checks the notary credentials before spending time on a build.
 keychain=(${NOTARY_KEYCHAIN:+--keychain "$NOTARY_KEYCHAIN"})
@@ -53,5 +68,13 @@ grep -q '<sparkle:bundleIdentifier>local.inzn.Lookout<' "$feed/appcast.xml" || f
 # Keeps the update from being offered to Intel Macs that still run 0.4.7 or earlier.
 grep -q '<sparkle:hardwareRequirements>arm64<' "$feed/appcast.xml" || fail "The update feed doesn’t require Apple silicon"
 [[ -z "$(git status --porcelain)" && "$(git rev-parse HEAD)" == "$commit" ]] || fail "The repository changed during the build"
-gh release create "$tag" "$archive" "$feed/appcast.xml" --target "$commit" --title "Lookout $version" --notes "$notes"
+if [[ $replace == 1 ]]; then
+    gh release upload "$tag" "$archive" "$feed/appcast.xml" --clobber
+    gh release edit "$tag" --notes "$notes"
+    # Last, so that a failed upload can be repeated with the same build number.
+    git push --quiet --force origin "$commit:refs/tags/$tag"
+    git tag -f "$tag" "$commit"
+else
+    gh release create "$tag" "$archive" "$feed/appcast.xml" --target "$commit" --title "Lookout $version" --notes "$notes"
+fi
 git fetch --quiet --tags origin
