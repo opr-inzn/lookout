@@ -300,6 +300,9 @@ import Foundation
         precondition(Ntfy.topicName("https://ntfy.sh/topic") == "topic" && Ntfy.topicName("https://push.example.com:8443/topic") == "topic")
         precondition(Ntfy.displayName("https://push.example.com/topic") == "https://push.example.com/topic")
 
+        precondition(Ntfy.unlockMessage(t1, source: nil).hasPrefix("Unlocked at "))
+        precondition(Ntfy.unlockMessage(t1, source: ChatGPT.note) == ChatGPT.note + ". " + Ntfy.unlockMessage(t1, source: nil))
+
         let target = Ntfy.endpoint("https://ntfy.sh/topic")!
         let plain = Ntfy.request("Mac unlocked", "At 5:43\u{202F}PM", photo: nil, to: target)
         precondition(plain.httpBody == Data("At 5:43\u{202F}PM".utf8) && plain.value(forHTTPHeaderField: "Filename") == nil)

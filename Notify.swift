@@ -50,6 +50,10 @@ enum Ntfy {
         text.allSatisfy(\.isASCII) ? text : "=?UTF-8?B?" + Data(text.utf8).base64EncodedString() + "?="
     }
 
+    static func unlockMessage(_ time: Date, source: String?) -> String {
+        (source.map { $0 + ". " } ?? "") + "Unlocked at " + time.formatted(date: .abbreviated, time: .standard)
+    }
+
     static func request(_ title: String, _ message: String, photo: Data?, to url: URL) -> URLRequest {
         var request = URLRequest(url: url, timeoutInterval: 20)
         request.httpMethod = "POST"

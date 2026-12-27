@@ -3,6 +3,7 @@ import AppKit
 import DiskArbitration
 import Foundation
 import IOKit
+import Security
 
 struct Device: Codable, Equatable, Sendable {
     var key: String
@@ -151,6 +152,42 @@ struct ActivityState: Codable, Equatable, Sendable {
         let event = Activity(time: time, kind: kind)
         add(event)
         return event
+    }
+}
+
+/// ChatGPT's Computer Use can unlock the Mac by itself. It covers the screen while it works on a Mac it unlocked.
+enum ChatGPT {
+    static let note = "Likely unlocked by ChatGPT (Computer Use)"
+    private static let helper = "com.openai.sky.CUAService.guardian"
+
+    /// The cover can appear slightly after the unlock.
+    static func unlocked() async -> Bool {
+        for attempt in 0..<10 {
+            if attempt > 0 { try? await Task.sleep(for: .milliseconds(200)) }
+            if await Task.detached(operation: { covering() }).value { return true }
+        }
+        return false
+    }
+
+    /// The helper keeps running after its work is done, so only its visible cover counts.
+    private static func covering() -> Bool {
+        let pids = NSRunningApplication.runningApplications(withBundleIdentifier: helper).map(\.processIdentifier)
+        guard !pids.isEmpty,
+              let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else { return false }
+        return pids.contains { pid in
+            windows.contains { ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid } && signed(pid)
+        }
+    }
+
+    /// Any app can use this bundle identifier, but only OpenAI can sign with its team.
+    private static func signed(_ pid: pid_t) -> Bool {
+        var code: SecCode?
+        var requirement: SecRequirement?
+        let text = "anchor apple generic and identifier \"\(helper)\" and certificate leaf[subject.OU] = \"2DC432GLL2\""
+        guard SecCodeCopyGuestWithAttributes(nil, [kSecGuestAttributePid: pid] as CFDictionary, [], &code) == errSecSuccess,
+              SecRequirementCreateWithString(text as CFString, [], &requirement) == errSecSuccess,
+              let code, let requirement else { return false }
+        return SecCodeCheckValidity(code, [], requirement) == errSecSuccess
     }
 }
 
@@ -510,21 +547,30 @@ private final class Snapshot: NSObject, AVCapturePhotoCaptureDelegate, @unchecke
         guard let event = state.session(kind, at: time) else { return }
         save()
         guard kind == .unlocked else { return }
+        let source = Task { () -> String? in
+            guard await ChatGPT.unlocked() else { return nil }
+            if let index = state.events.firstIndex(where: { $0.id == event.id }) {
+                state.events[index].detail = ChatGPT.note
+                save()
+            }
+            return ChatGPT.note
+        }
         let photo = photos ? photograph(event.id) : nil
-        if notifies { notify(event, photo: photo) }
+        if notifies { notify(event, source: source, photo: photo) }
     }
 
-    private func notify(_ event: Activity, photo: Task<Data?, Never>?) {
+    private func notify(_ event: Activity, source: Task<String?, Never>, photo: Task<Data?, Never>?) {
         let id = event.id, url = Ntfy.endpoint(topic)
         // Saved first, so the entry still says so if Lookout is stopped before the alert is out.
         note(id, "Notification not sent yet")
         sends[id] = Task {
             var sent = false
             let image = await photo?.value
+            let source = await source.value
             guard !Task.isCancelled else { return }
             // Delivery can be delayed while offline, so the message carries the time of the unlock.
             if let url {
-                sent = await Ntfy.send("Mac unlocked", "Unlocked at " + event.time.formatted(date: .abbreviated, time: .standard),
+                sent = await Ntfy.send("Mac unlocked", Ntfy.unlockMessage(event.time, source: source),
                                        photo: { self.wantsPhoto(id) ? image : nil }, to: url, retryFor: .seconds(3600))
             }
             guard !Task.isCancelled else { return }
